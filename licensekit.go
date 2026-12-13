@@ -9,8 +9,6 @@
 package licensekit
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -107,9 +105,9 @@ type License struct {
 	licText string            // file content that lic/licErr were computed from
 	step    uint16            // applied renewal step, 0 if none
 	renText string
-	device  ed25519.PrivateKey // loaded or created on first use
-	high    int64              // clock high-water (Unix seconds)
-	saved   int64              // high-water last persisted (or attempted)
+	device  *protocol.PrivateKey // loaded or created on first use
+	high    int64                // clock high-water (Unix seconds)
+	saved   int64                // high-water last persisted (or attempted)
 }
 
 const tolerance = 48 * 3600
@@ -122,6 +120,9 @@ func Open(product string, opts Options) (*License, error) {
 }
 
 func open(product string, opts Options, now func() time.Time) (*License, error) {
+	if err := protocol.CryptoAvailable(); err != nil {
+		return nil, &Error{Kind: NotConfigured, Message: messages[NotConfigured], err: err}
+	}
 	if product != "" && !protocol.ValidSlug(product) {
 		_, err := protocol.ProductID(product)
 		return nil, &Error{Kind: BadProduct, Message: messages[BadProduct], err: err}
@@ -477,26 +478,30 @@ func (l *License) request(key protocol.LicenseKey, nonce [32]byte) ([]byte, erro
 	if err != nil {
 		return nil, &Error{Kind: StorageFailed, Message: messages[StorageFailed], err: err}
 	}
-	q := &protocol.Request{ProductID: l.productID, Fingerprint: l.fp, Source: l.source, DeviceKey: dev.Public().(ed25519.PublicKey),
+	q := &protocol.Request{ProductID: l.productID, Fingerprint: l.fp, Source: l.source, DeviceKey: dev.Public(),
 		KeyHash: key.Hash(), Nonce: nonce, Created: l.now().Unix()}
 	return q.Sign(dev)
 }
 
 // deviceKey loads this installation's key, creating it when create is set.
-func (l *License) deviceKey(create bool) (ed25519.PrivateKey, error) {
+// A file that holds no valid hybrid seed (such as the 32-byte Ed25519 seed
+// of LicenseKit v0.1) is replaced when create is set.
+func (l *License) deviceKey(create bool) (*protocol.PrivateKey, error) {
 	if l.device != nil {
 		return l.device, nil
 	}
 	if s, err := readSmall(l.path(deviceKeyFile)); err == nil {
-		if seed, err := hex.DecodeString(strings.TrimSpace(s)); err == nil && len(seed) == ed25519.SeedSize {
-			l.device = ed25519.NewKeyFromSeed(seed)
-			return l.device, nil
+		if seed, err := hex.DecodeString(strings.TrimSpace(s)); err == nil && len(seed) == protocol.SeedSize {
+			if k, err := protocol.NewPrivateKey(seed); err == nil {
+				l.device = k
+				return k, nil
+			}
 		}
 	}
 	if !create {
 		return nil, errors.New("no device key")
 	}
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := protocol.GenerateKey()
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +516,7 @@ func (l *License) deviceKey(create bool) (ed25519.PrivateKey, error) {
 // device key, so it can sign a deactivation. Callers hold l.mu.
 func (l *License) ownsLicense() bool {
 	dev, err := l.deviceKey(false)
-	return err == nil && l.lic != nil && dev.Public().(ed25519.PublicKey).Equal(l.lic.DeviceKey)
+	return err == nil && l.lic != nil && dev.Public().Equal(l.lic.DeviceKey)
 }
 
 func (l *License) ops() bridge.Ops {

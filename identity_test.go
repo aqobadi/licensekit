@@ -49,11 +49,16 @@ func TestOpenWithoutBuildTrust(t *testing.T) {
 }
 
 func TestProductFromBuild(t *testing.T) {
-	const roots = "r1:951a9e4c7e3defb28c5ee9033f60866b8ab55e7a7656917b626db610551e2ff5"
+	const roots = "h1:6f35550ae5964d0ac1466a957f524e7de3d7fc86bfa3a8c1e132d6c7b5ced893"
 	previous := build
 	t.Cleanup(func() { build = previous })
-	build = roots
 	opts := Options{DeviceID: "device-0001", StateDir: t.TempDir()}
+	// A build setting from a Manager before quantum-safe keys is refused.
+	build = "r1:951a9e4c7e3defb28c5ee9033f60866b8ab55e7a7656917b626db610551e2ff5,product=example-app"
+	if _, err := Open("", opts); err == nil || !strings.Contains(err.Error(), "older Manager") {
+		t.Fatalf("old build setting: %v", err)
+	}
+	build = roots
 	legacy, err := Open("example-app", opts)
 	if err != nil {
 		t.Fatal(err)

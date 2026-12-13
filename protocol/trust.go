@@ -1,7 +1,7 @@
 package protocol
 
 import (
-	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,21 +10,28 @@ import (
 	"strings"
 )
 
-// Trust is what an application build trusts (spec §2): root public keys,
-// distrusted signing keys, and the default address of the activation API.
-// Apps receive it at build time; nothing at run time can change it.
+// Trust is what an application build trusts (spec §2): the hashes of root
+// public keys, distrusted signing keys, and the default address of the
+// activation API. Apps receive it at build time; nothing at run time can
+// change it.
 type Trust struct {
-	Roots      map[uint8]ed25519.PublicKey
-	Distrusted map[uint16]bool // signing key numbers
-	ServerURL  string          // default activation API address, may be empty
-	Product    string          // product slug compiled into the app, may be empty for older builds
+	Roots      map[uint8][32]byte // RootHash of each trusted root key
+	Distrusted map[uint16]bool    // signing key numbers
+	ServerURL  string             // default activation API address, may be empty
+	Product    string             // product slug compiled into the app, may be empty for older builds
+}
+
+// RootHash identifies a root public key in the build setting (spec §2).
+func RootHash(pub PublicKey) [32]byte {
+	return sha256.Sum256(append([]byte("ZURVAN/ROOT/2\x00"), pub...))
 }
 
 // ParseTrust parses the build setting, a comma-separated list of
-// "r<N>:<64 hex>" roots, "-s<N>" distrusted signing keys and an optional
-// "url=<https URL>" and "product=<slug>" (spec §2).
+// "h<N>:<64 hex>" root hashes, "-s<N>" distrusted signing keys and an optional
+// "url=<https URL>" and "product=<slug>" (spec §2). The Ed25519-only
+// "r<N>:" roots of protocol v2 are refused.
 func ParseTrust(s string) (*Trust, error) {
-	t := &Trust{Roots: map[uint8]ed25519.PublicKey{}, Distrusted: map[uint16]bool{}}
+	t := &Trust{Roots: map[uint8][32]byte{}, Distrusted: map[uint16]bool{}}
 	for _, item := range strings.Split(strings.TrimSpace(s), ",") {
 		item = strings.TrimSpace(item)
 		switch {
@@ -49,16 +56,19 @@ func ParseTrust(s string) (*Trust, error) {
 			}
 			t.Distrusted[uint16(n)] = true
 		case strings.HasPrefix(item, "r"):
+			return nil, errors.New("trust: this build setting is from an older Manager (Ed25519-only roots); " +
+				"copy the build setting again from Settings → Signing")
+		case strings.HasPrefix(item, "h"):
 			num, key, ok := strings.Cut(item[1:], ":")
 			n, err := strconv.ParseUint(num, 10, 8)
-			pub, herr := hex.DecodeString(key)
-			if !ok || err != nil || n == 0 || herr != nil || len(pub) != ed25519.PublicKeySize || key != strings.ToLower(key) {
+			sum, herr := hex.DecodeString(key)
+			if !ok || err != nil || n == 0 || herr != nil || len(sum) != sha256.Size || key != strings.ToLower(key) {
 				return nil, fmt.Errorf("trust: bad root %q", item)
 			}
 			if _, dup := t.Roots[uint8(n)]; dup {
 				return nil, fmt.Errorf("trust: root %d listed twice", n)
 			}
-			t.Roots[uint8(n)] = pub
+			t.Roots[uint8(n)] = [32]byte(sum)
 		default:
 			return nil, fmt.Errorf("trust: unknown item %q", item)
 		}
@@ -81,7 +91,8 @@ func (t *Trust) String() string {
 	}
 	sort.Ints(roots)
 	for _, n := range roots {
-		items = append(items, fmt.Sprintf("r%d:%s", n, hex.EncodeToString(t.Roots[uint8(n)])))
+		h := t.Roots[uint8(n)]
+		items = append(items, fmt.Sprintf("h%d:%s", n, hex.EncodeToString(h[:])))
 	}
 	var bad []int
 	for n := range t.Distrusted {
@@ -101,14 +112,15 @@ func (t *Trust) String() string {
 }
 
 // CheckCert verifies that at least one trusted root signed c and that its
-// key is not distrusted.
+// key is not distrusted. A root signature counts only when the root key it
+// carries hashes to the build setting's entry for that root number.
 func (t *Trust) CheckCert(c *Cert) error {
-	if t.Distrusted[c.KeyNumber] || len(c.PublicKey) != ed25519.PublicKeySize {
+	if t.Distrusted[c.KeyNumber] || len(c.PublicKey) != PublicKeySize {
 		return &Error{Kind: Untrusted}
 	}
 	msg := signedMessage(domainCert, c.body())
 	for _, s := range c.Sigs {
-		if pub, ok := t.Roots[s.Root]; ok && ed25519.Verify(pub, msg, s.Sig) {
+		if h, ok := t.Roots[s.Root]; ok && RootHash(s.PublicKey) == h && s.PublicKey.verify(msg, s.Sig) {
 			return nil
 		}
 	}

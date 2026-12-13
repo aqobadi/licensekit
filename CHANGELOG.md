@@ -5,6 +5,24 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+**Breaking: quantum-safe signatures (protocol v3).** Rebuild apps with a new `LICENSEKIT_BUILD` value from a
+Manager with new keys.
+
+- Every key and signature is a hybrid of Ed25519 and ML-DSA-65 (FIPS 204, Go's `crypto/mldsa`); both must
+  verify. New formats: certificate `0x42`, license `0x32`, request `0x54`, release `0x55`, receipt `0x56`.
+  Protocol v2 objects are rejected as `UnsupportedFormat`. License keys and renewal codes are unchanged.
+- The build setting lists root hashes (`h1:…`) instead of Ed25519 keys (`r1:…`); an old value is refused
+  with a message to copy it again from the Manager. Its length is unchanged.
+- `device.key` holds a 64-byte hybrid seed; a v0.1 device key is replaced when one is next needed.
+- License files are larger (about 25 KB): the saved-state read limit rises from 16 KiB to 64 KiB and the
+  activation API body limit from 8 KiB to 32 KiB.
+- `Open` returns `NotConfigured` with a clear reason in a build whose Go cryptography has no ML-DSA
+  (`GOFIPS140=v1.0.0`).
+- `protocol`: new `PublicKey`, `PrivateKey`, `GenerateKey`, `NewPrivateKey`, `RootHash`,
+  `CryptoAvailable` and `ErrNoMLDSA`; `Trust.Roots` holds root hashes; `Release.Receipt` returns an error.
+- `spec/verify.py` verifies ML-DSA-65 itself (FIPS 204, standard library only); full vector bytes are in
+  `spec/vectors.txt`.
+
 ## v0.1.3 — 2026-11-26
 
 ## v0.1.2 — 2026-11-25

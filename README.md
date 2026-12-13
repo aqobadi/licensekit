@@ -42,7 +42,7 @@ if lic.Has("export") { /* a separately sold feature */ }
    To run the app on your computer, export it plus `GOFLAGS` and use plain `go run`:
 
    ```sh
-   export LICENSEKIT_BUILD='r1:…,url=…,product=example-app'
+   export LICENSEKIT_BUILD='h1:…,h2:…,url=…,product=example-app'
    export GOFLAGS="-ldflags=-X=github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD"
    ```
 
@@ -103,8 +103,8 @@ or fake server can only fail, never produce a license this build accepts.
 
 ## Honest limits
 
-LicenseKit stops sharing and tampering short of patching your binary: licenses are Ed25519-signed by a key
-your roots certify, for this product and this computer; saved state is re-verified on every start; renewal
+LicenseKit stops sharing and tampering short of patching your binary: licenses carry a quantum-safe hybrid signature
+(Ed25519 and ML-DSA-65, both required) by a key your roots certify, for this product and this computer; saved state is re-verified on every start; renewal
 codes work only on the computer they were made for; a clock set back by more than 48 hours, or before the
 license was issued, is flagged. Offline software can't stop someone who patches the binary, keeps the clock
 frozen before the expiry, or clones a whole disk or VM. A computer that never goes online again keeps its

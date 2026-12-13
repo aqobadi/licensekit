@@ -67,7 +67,7 @@ Set two environment variables in your shell; plain `go run` and `go build` then 
 Go's own `GOFLAGS`:
 
 ```sh
-export LICENSEKIT_BUILD='r1:…,r2:…,url=https://activate.example.com,product=example-app'   # value from the Manager
+export LICENSEKIT_BUILD='h1:…,h2:…,url=https://activate.example.com,product=example-app'   # value from the Manager
 export GOFLAGS="-ldflags=-X=github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD"
 
 go run ./cmd/yourapp        # licensing is configured
@@ -76,7 +76,7 @@ go run ./cmd/yourapp        # licensing is configured
 On Windows PowerShell:
 
 ```powershell
-$env:LICENSEKIT_BUILD = 'r1:…,r2:…,url=https://activate.example.com,product=example-app'
+$env:LICENSEKIT_BUILD = 'h1:…,h2:…,url=https://activate.example.com,product=example-app'
 $env:GOFLAGS = "-ldflags=-X=github.com/aqobadi/licensekit.build=$env:LICENSEKIT_BUILD"
 ```
 

@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -26,11 +25,11 @@ func TestIndependentCrossCheck(t *testing.T) {
 	enc := json.NewEncoder(&in)
 	features := []string{"export", "sync", "reports", "api", "a", "z9_-"}
 	for i := 0; i < n; i++ {
-		_, root, _ := ed25519.GenerateKey(rand.Reader)
-		_, signing, _ := ed25519.GenerateKey(rand.Reader)
-		_, device, _ := ed25519.GenerateKey(rand.Reader)
+		root, _ := GenerateKey()
+		signing, _ := GenerateKey()
+		device, _ := GenerateKey()
 		rootNum := uint8(mrand.IntN(255) + 1)
-		cert := &Cert{KeyNumber: uint16(mrand.IntN(65535) + 1), PublicKey: signing.Public().(ed25519.PublicKey), CreatedDay: uint16(mrand.IntN(65536))}
+		cert := &Cert{KeyNumber: uint16(mrand.IntN(65535) + 1), PublicKey: signing.Public(), CreatedDay: uint16(mrand.IntN(65536))}
 		cert.Sign(rootNum, root)
 		slug := fmt.Sprintf("app-%d", i)
 		pid, _ := ProductID(slug)
@@ -39,7 +38,7 @@ func TestIndependentCrossCheck(t *testing.T) {
 		rand.Read(fp[:])
 		rand.Read(seed[:])
 		base := uint16(mrand.IntN(30000))
-		l := &License{ProductID: pid, Fingerprint: fp, Source: SourceApp, DeviceKey: device.Public().(ed25519.PublicKey),
+		l := &License{ProductID: pid, Fingerprint: fp, Source: SourceApp, DeviceKey: device.Public(),
 			ID: uint32(mrand.IntN(MaxLicenseID) + 1), IssuedDay: base, ExpiryDay: base + uint16(mrand.IntN(400)),
 			ChainBase: base, ChainLength: ChainLength(base)}
 		for _, f := range features {
@@ -54,7 +53,7 @@ func TestIndependentCrossCheck(t *testing.T) {
 		}
 		step := uint16(mrand.IntN(int(l.ChainLength)) + 1)
 		r := Renewal{Step: step, Value: l.Chain().Value(seed, l.ChainLength, step)}
-		trust := &Trust{Roots: map[uint8]ed25519.PublicKey{rootNum: root.Public().(ed25519.PublicKey)}}
+		trust := &Trust{Roots: map[uint8][32]byte{rootNum: RootHash(root.Public())}}
 		ents := append([]string{}, l.Entitlements...)
 		sort.Strings(ents)
 		enc.Encode(map[string]any{"trust": trust.String(), "product": slug, "fingerprint": hex.EncodeToString(fp[:]),

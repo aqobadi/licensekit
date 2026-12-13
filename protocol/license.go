@@ -1,14 +1,13 @@
 package protocol
 
 import (
-	"crypto/ed25519"
 	"errors"
 	"regexp"
 	"sort"
 )
 
 // FormatLicense is the format byte of a license (spec §6.2).
-const FormatLicense byte = 0x31
+const FormatLicense byte = 0x32
 
 // MaxLicenseID is the largest 24-bit license ID.
 const MaxLicenseID = 1<<24 - 1
@@ -16,7 +15,7 @@ const MaxLicenseID = 1<<24 - 1
 // MaxEntitlements is the most feature keys a license names.
 const MaxEntitlements = 16
 
-const domainLicense = "ZURVAN/LICENSE/2\x00"
+const domainLicense = "ZURVAN/LICENSE/3\x00"
 
 var entitlementRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
@@ -27,9 +26,9 @@ func ValidEntitlement(s string) bool { return entitlementRe.MatchString(s) }
 type License struct {
 	ProductID    [16]byte
 	Fingerprint  [15]byte
-	Source       byte              // SourceOS or SourceApp
-	DeviceKey    ed25519.PublicKey // the installation's key; it signs deactivation
-	ID           uint32            // 1..MaxLicenseID
+	Source       byte      // SourceOS or SourceApp
+	DeviceKey    PublicKey // the installation's key; it signs deactivation
+	ID           uint32    // 1..MaxLicenseID
 	IssuedDay    uint16
 	ExpiryDay    uint16 // 0 = perpetual
 	ChainBase    uint16 // renewal chain; ChainLength 0 for perpetual licenses
@@ -48,7 +47,7 @@ func (l *License) Chain() ChainContext {
 }
 
 func (l *License) check() error {
-	if l.ID == 0 || l.ID > MaxLicenseID || len(l.DeviceKey) != ed25519.PublicKeySize ||
+	if l.ID == 0 || l.ID > MaxLicenseID || len(l.DeviceKey) != PublicKeySize ||
 		(l.Source != SourceOS && l.Source != SourceApp) || len(l.Entitlements) > MaxEntitlements {
 		return malformed()
 	}
@@ -81,8 +80,8 @@ func (l *License) body() []byte {
 
 // Sign signs the license with the certified key and returns its bytes. It
 // sorts the entitlements and attaches cert.
-func (l *License) Sign(cert *Cert, priv ed25519.PrivateKey) ([]byte, error) {
-	if cert == nil || len(priv) != ed25519.PrivateKeySize || !priv.Public().(ed25519.PublicKey).Equal(cert.PublicKey) {
+func (l *License) Sign(cert *Cert, priv *PrivateKey) ([]byte, error) {
+	if cert == nil || priv == nil || !priv.Public().Equal(cert.PublicKey) {
 		return nil, errors.New("protocol: the signing key does not match its certificate")
 	}
 	l.Entitlements = append([]string(nil), l.Entitlements...)
@@ -92,7 +91,11 @@ func (l *License) Sign(cert *Cert, priv ed25519.PrivateKey) ([]byte, error) {
 	}
 	l.Cert = cert
 	body := l.body()
-	out := append(body, ed25519.Sign(priv, signedMessage(domainLicense, body))...)
+	sig, err := priv.sign(signedMessage(domainLicense, body))
+	if err != nil {
+		return nil, err
+	}
+	out := append(body, sig...)
 	c := cert.Marshal()
 	return append(put16(out, uint16(len(c))), c...), nil
 }
@@ -109,7 +112,7 @@ func ParseLicense(data []byte) (*License, error) {
 	copy(l.ProductID[:], r.take(16))
 	copy(l.Fingerprint[:], r.take(15))
 	l.Source = r.u8()
-	l.DeviceKey = ed25519.PublicKey(append([]byte(nil), r.take(32)...))
+	l.DeviceKey = PublicKey(clone(r.take(PublicKeySize)))
 	l.ID = r.u24()
 	l.IssuedDay, l.ExpiryDay, l.ChainBase, l.ChainLength = r.u16(), r.u16(), r.u16(), r.u16()
 	copy(l.Lock[:], r.take(10))
@@ -118,13 +121,13 @@ func ParseLicense(data []byte) (*License, error) {
 		l.Entitlements = append(l.Entitlements, string(r.take(int(r.u8()))))
 	}
 	bodyLen := len(data) - len(r.b)
-	sig := r.take(64)
+	sig := r.take(SignatureSize)
 	cert, err := ParseCert(r.take(int(r.u16())))
 	if !r.done() || err != nil || l.check() != nil {
 		return nil, malformed()
 	}
 	l.Cert = cert
-	if !ed25519.Verify(cert.PublicKey, signedMessage(domainLicense, data[:bodyLen]), sig) {
+	if !cert.PublicKey.verify(signedMessage(domainLicense, data[:bodyLen]), sig) {
 		return nil, &Error{Kind: BadSignature}
 	}
 	return l, nil

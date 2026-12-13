@@ -1,21 +1,20 @@
 package protocol
 
 import (
-	"crypto/ed25519"
 	"errors"
 )
 
 // Format bytes of the messages between apps and the Manager (spec §8).
 const (
-	FormatRequest byte = 0x51
-	FormatRelease byte = 0x52
-	FormatReceipt byte = 0x53
+	FormatRequest byte = 0x54
+	FormatRelease byte = 0x55
+	FormatReceipt byte = 0x56
 )
 
 const (
-	domainRequest  = "ZURVAN/REQUEST/1\x00"
-	domainRelease  = "ZURVAN/RELEASE/1\x00"
-	domainReleased = "ZURVAN/RELEASED/1\x00"
+	domainRequest  = "ZURVAN/REQUEST/2\x00"
+	domainRelease  = "ZURVAN/RELEASE/2\x00"
+	domainReleased = "ZURVAN/RELEASED/2\x00"
 )
 
 // Request asks the Manager for a license for this computer (spec §8.1). The
@@ -25,7 +24,7 @@ type Request struct {
 	ProductID   [16]byte
 	Fingerprint [15]byte
 	Source      byte
-	DeviceKey   ed25519.PublicKey
+	DeviceKey   PublicKey
 	KeyHash     [32]byte // LicenseKey.Hash of the key the customer entered
 	Nonce       [32]byte
 	Created     int64 // Unix seconds on the device; informational only
@@ -39,12 +38,16 @@ func (q *Request) body() []byte {
 }
 
 // Sign returns the signed request bytes.
-func (q *Request) Sign(device ed25519.PrivateKey) ([]byte, error) {
-	if len(device) != ed25519.PrivateKeySize || !device.Public().(ed25519.PublicKey).Equal(q.DeviceKey) {
+func (q *Request) Sign(device *PrivateKey) ([]byte, error) {
+	if device == nil || !device.Public().Equal(q.DeviceKey) {
 		return nil, errors.New("protocol: device key mismatch")
 	}
 	body := q.body()
-	return append(body, ed25519.Sign(device, signedMessage(domainRequest, body))...), nil
+	sig, err := device.sign(signedMessage(domainRequest, body))
+	if err != nil {
+		return nil, err
+	}
+	return append(body, sig...), nil
 }
 
 // ParseRequest decodes a request and verifies the device signature.
@@ -57,16 +60,16 @@ func ParseRequest(data []byte) (*Request, error) {
 	copy(q.ProductID[:], r.take(16))
 	copy(q.Fingerprint[:], r.take(15))
 	q.Source = r.u8()
-	q.DeviceKey = ed25519.PublicKey(append([]byte(nil), r.take(32)...))
+	q.DeviceKey = PublicKey(clone(r.take(PublicKeySize)))
 	copy(q.KeyHash[:], r.take(32))
 	copy(q.Nonce[:], r.take(32))
 	q.Created = int64(r.u64())
 	n := len(data) - len(r.b)
-	sig := r.take(64)
+	sig := r.take(SignatureSize)
 	if !r.done() || q.Source != SourceOS && q.Source != SourceApp {
 		return nil, malformed()
 	}
-	if !ed25519.Verify(q.DeviceKey, signedMessage(domainRequest, data[:n]), sig) {
+	if !q.DeviceKey.verify(signedMessage(domainRequest, data[:n]), sig) {
 		return nil, &Error{Kind: BadSignature}
 	}
 	return q, nil
@@ -79,7 +82,7 @@ type Release struct {
 	ProductID   [16]byte
 	Fingerprint [15]byte
 	LicenseID   uint32
-	DeviceKey   ed25519.PublicKey
+	DeviceKey   PublicKey
 	Nonce       [32]byte
 }
 
@@ -90,12 +93,16 @@ func (q *Release) body() []byte {
 }
 
 // Sign returns the signed release bytes.
-func (q *Release) Sign(device ed25519.PrivateKey) ([]byte, error) {
-	if len(device) != ed25519.PrivateKeySize || !device.Public().(ed25519.PublicKey).Equal(q.DeviceKey) {
+func (q *Release) Sign(device *PrivateKey) ([]byte, error) {
+	if device == nil || !device.Public().Equal(q.DeviceKey) {
 		return nil, errors.New("protocol: device key mismatch")
 	}
 	body := q.body()
-	return append(body, ed25519.Sign(device, signedMessage(domainRelease, body))...), nil
+	sig, err := device.sign(signedMessage(domainRelease, body))
+	if err != nil {
+		return nil, err
+	}
+	return append(body, sig...), nil
 }
 
 // ParseRelease decodes a release and verifies the device signature.
@@ -108,14 +115,14 @@ func ParseRelease(data []byte) (*Release, error) {
 	copy(q.ProductID[:], r.take(16))
 	copy(q.Fingerprint[:], r.take(15))
 	q.LicenseID = r.u24()
-	q.DeviceKey = ed25519.PublicKey(append([]byte(nil), r.take(32)...))
+	q.DeviceKey = PublicKey(clone(r.take(PublicKeySize)))
 	copy(q.Nonce[:], r.take(32))
 	n := len(data) - len(r.b)
-	sig := r.take(64)
+	sig := r.take(SignatureSize)
 	if !r.done() || q.LicenseID == 0 {
 		return nil, malformed()
 	}
-	if !ed25519.Verify(q.DeviceKey, signedMessage(domainRelease, data[:n]), sig) {
+	if !q.DeviceKey.verify(signedMessage(domainRelease, data[:n]), sig) {
 		return nil, &Error{Kind: BadSignature}
 	}
 	return q, nil
@@ -128,10 +135,17 @@ func (q *Release) receiptMessage() []byte {
 }
 
 // Receipt is the Manager's signed confirmation that it freed the seat.
-func (q *Release) Receipt(cert *Cert, priv ed25519.PrivateKey) []byte {
-	b := append([]byte{FormatReceipt}, ed25519.Sign(priv, q.receiptMessage())...)
+func (q *Release) Receipt(cert *Cert, priv *PrivateKey) ([]byte, error) {
+	if cert == nil || priv == nil || !priv.Public().Equal(cert.PublicKey) {
+		return nil, errors.New("protocol: the signing key does not match its certificate")
+	}
+	sig, err := priv.sign(q.receiptMessage())
+	if err != nil {
+		return nil, err
+	}
+	b := append([]byte{FormatReceipt}, sig...)
 	c := cert.Marshal()
-	return append(put16(b, uint16(len(c))), c...)
+	return append(put16(b, uint16(len(c))), c...), nil
 }
 
 // CheckReceipt verifies a receipt for this release against the build's trust.
@@ -140,7 +154,7 @@ func (q *Release) CheckReceipt(t *Trust, receipt []byte) error {
 	if r.u8() != FormatReceipt {
 		return &Error{Kind: UnsupportedFormat}
 	}
-	sig := r.take(64)
+	sig := r.take(SignatureSize)
 	cert, err := ParseCert(r.take(int(r.u16())))
 	if !r.done() || err != nil {
 		return malformed()
@@ -148,7 +162,7 @@ func (q *Release) CheckReceipt(t *Trust, receipt []byte) error {
 	if err := t.CheckCert(cert); err != nil {
 		return err
 	}
-	if !ed25519.Verify(cert.PublicKey, q.receiptMessage(), sig) {
+	if !cert.PublicKey.verify(q.receiptMessage(), sig) {
 		return &Error{Kind: BadSignature}
 	}
 	return nil

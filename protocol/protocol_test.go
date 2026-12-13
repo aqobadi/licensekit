@@ -1,23 +1,41 @@
 package protocol
 
 import (
+	"bufio"
 	"bytes"
-	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
+	"flag"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
+var update = flag.Bool("update", false, "rewrite ../spec/vectors.txt from the spec vectors")
+
 // Spec §13 test vectors: development keys that never sign real licenses.
 func seed(s string) []byte { h := sha256.Sum256([]byte(s)); return h[:] }
 
+// testKey returns the hybrid key whose seed is SHA-512(label), signing
+// deterministically so the vectors are reproducible.
+func testKey(label string) *PrivateKey {
+	h := sha512.Sum512([]byte(label))
+	k, err := NewPrivateKey(h[:])
+	if err != nil {
+		panic(err)
+	}
+	k.deterministic = true
+	return k
+}
+
 var (
-	vecRoot    = ed25519.NewKeyFromSeed(seed("zurvan test root 1"))
-	vecSigning = ed25519.NewKeyFromSeed(seed("zurvan test signing key 1"))
-	vecDevice  = ed25519.NewKeyFromSeed(seed("zurvan test device"))
+	vecRoot    = testKey("zurvan test root 1")
+	vecSigning = testKey("zurvan test signing key 1")
+	vecDevice  = testKey("zurvan test device")
 	vecMachine = []byte("0123456789abcdef0123456789abcdef")
 	vecChain   = func() (s [32]byte) { copy(s[:], seed("zurvan test chain seed")); return }()
 	vecKey     = func() (k LicenseKey) { copy(k[:], seed("zurvan test license key")); return }()
@@ -28,14 +46,47 @@ const (
 	vecFP       = "908ec2f8d6b1c098cd88f3b3b9b4ae"
 	vecKeyText  = "47E6-R5Q1-6VC8-KBJT-3YHP-XCK0"
 	vecKeyHash  = "0fae3a48032b7f19f2e275ab31a25197fc123af7c4363efed66e5ed8b8f41f4c"
-	vecCert     = "41000114e7414e5a1f5a65fab8a778f212d0b90b4d02d90b084b5f05c2236e3c2f177009d80101936885a2d9d82f68f1ed4b3a57d2b167060b1eddebffb8fb439be9bba4efe75635538a89de92ad2282a57fc3191075ec137576400e2320cb6d34e52b4f3e0a02"
 	vecLock     = "a65587dd3e3cadc7b1a4"
-	vecLicense  = "31b0c28bfd19208068fca6a422351a8327908ec2f8d6b1c098cd88f3b3b9b4ae018114065e613f6976cb6647e4515c69de07452a4e798ae120c076c61672e4ef7c5a3c9109d80b4309d84756a65587dd3e3cadc7b1a402066578706f72740473796e631742aa0f9ab80f0550d301d82764ae3939f88678c5d17d201d1475111b295b283bcfe6f4d0d9b4c12b346f80b7564b47a0d6e7233a7128f9913c55dc27c76a0f006741000114e7414e5a1f5a65fab8a778f212d0b90b4d02d90b084b5f05c2236e3c2f177009d80101936885a2d9d82f68f1ed4b3a57d2b167060b1eddebffb8fb439be9bba4efe75635538a89de92ad2282a57fc3191075ec137576400e2320cb6d34e52b4f3e0a02"
 	vecRenewal  = "481D-H145-4JQW-E5FZ-Z5RC-YSQJ"
-	vecRequest  = "51b0c28bfd19208068fca6a422351a8327908ec2f8d6b1c098cd88f3b3b9b4ae018114065e613f6976cb6647e4515c69de07452a4e798ae120c076c61672e4ef7c0fae3a48032b7f19f2e275ab31a25197fc123af7c4363efed66e5ed8b8f41f4c0000000000000000000000000000000000000000000000000000000000000000000000006afd86c0bebe9e76dda44c5f876dcd316f72634dfb6ac1287d981ff72a2e8ec700372981903371fe92b3f78bd112900348b270a9816b0004e5da238f1f079ad04685a301"
-	vecTrust    = "r1:951a9e4c7e3defb28c5ee9033f60866b8ab55e7a7656917b626db610551e2ff5"
 	vecRenewDay = 2883 + 365
+
+	// SHA-256 of the objects; the full bytes are in ../spec/vectors.txt.
+	vecCertSum    = "25d2e60a283baff77ab6c662d6a4ec5c6a38413f2c7b4a287a55f187b0f36655"
+	vecLicenseSum = "e4193575f1f9e9465276a9fda37503757e2dac9ba80b557870b7b9080d06b7e7"
+	vecRequestSum = "4499a913f13947756cdf2fe8baeb6a12c43540ca949931e3540286f84b17fe5e"
+	vecTrust      = "h1:6f35550ae5964d0ac1466a957f524e7de3d7fc86bfa3a8c1e132d6c7b5ced893"
 )
+
+// vectors reads ../spec/vectors.txt: "name hex" lines.
+func vectors(t testing.TB) map[string][]byte {
+	t.Helper()
+	f, err := os.Open("../spec/vectors.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	out := map[string][]byte{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name, val, _ := strings.Cut(line, " ")
+		b, err := hex.DecodeString(val)
+		if err != nil {
+			t.Fatalf("vectors.txt %s: %v", name, err)
+		}
+		out[name] = b
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func vecLicenseBytes(t testing.TB) []byte { t.Helper(); return vectors(t)["license"] }
 
 func kindOf(err error) Kind {
 	var e *Error
@@ -68,18 +119,22 @@ func vecIDs(t testing.TB) ([16]byte, [15]byte) {
 }
 
 func vecCertT() *Cert {
-	c := &Cert{KeyNumber: 1, PublicKey: vecSigning.Public().(ed25519.PublicKey), CreatedDay: 2520}
-	c.Sign(1, vecRoot)
+	c := &Cert{KeyNumber: 1, PublicKey: vecSigning.Public(), CreatedDay: 2520}
+	if err := c.Sign(1, vecRoot); err != nil {
+		panic(err)
+	}
 	return c
 }
 
 func vecLicenseT(t testing.TB) *License {
 	pid, fp := vecIDs(t)
-	l := &License{ProductID: pid, Fingerprint: fp, Source: SourceOS, DeviceKey: vecDevice.Public().(ed25519.PublicKey), ID: 0x5a3c91,
+	l := &License{ProductID: pid, Fingerprint: fp, Source: SourceOS, DeviceKey: vecDevice.Public(), ID: 0x5a3c91,
 		IssuedDay: 2520, ExpiryDay: 2883, ChainBase: 2520, ChainLength: ChainLength(2520), Entitlements: []string{"sync", "export"}}
 	l.Lock = l.Chain().Lock(vecChain, l.ChainLength)
 	return l
 }
+
+func sum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 func TestSpecVectors(t *testing.T) {
 	pid, fp := vecIDs(t)
@@ -94,25 +149,57 @@ func TestSpecVectors(t *testing.T) {
 	check("license key", vecKey.String(), vecKeyText)
 	h := vecKey.Hash()
 	check("key hash", hex.EncodeToString(h[:]), vecKeyHash)
-	check("cert", hex.EncodeToString(vecCertT().Marshal()), vecCert)
+	rh := RootHash(vecRoot.Public())
+	check("trust", "h1:"+hex.EncodeToString(rh[:]), vecTrust)
+	cert := vecCertT().Marshal()
+	check("cert", sum(cert), vecCertSum)
 	l := vecLicenseT(t)
 	check("lock", hex.EncodeToString(l.Lock[:]), vecLock)
 	lb, err := l.Sign(vecCertT(), vecSigning)
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("license", hex.EncodeToString(lb), vecLicense)
+	check("license", sum(lb), vecLicenseSum)
 	step := uint16(vecRenewDay - 2520)
 	r := Renewal{Step: step, Value: l.Chain().Value(vecChain, l.ChainLength, step)}
 	check("renewal", r.String(), vecRenewal)
-	q := &Request{ProductID: pid, Fingerprint: fp, Source: SourceOS, DeviceKey: vecDevice.Public().(ed25519.PublicKey), KeyHash: vecKey.Hash(), Created: 1795000000}
-	qb, _ := q.Sign(vecDevice)
-	check("request", hex.EncodeToString(qb), vecRequest)
+	q := &Request{ProductID: pid, Fingerprint: fp, Source: SourceOS, DeviceKey: vecDevice.Public(), KeyHash: vecKey.Hash(), Created: 1795000000}
+	qb, err := q.Sign(vecDevice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("request", sum(qb), vecRequestSum)
 	check("trust", vecTrustT(t).String(), vecTrust)
 
+	// The full bytes live in spec/vectors.txt for the Python verifier.
+	mlPub := func(k *PrivateKey) []byte { return k.Public()[32:] }
+	want := []struct {
+		name string
+		b    []byte
+	}{
+		{"root_mldsa_public", mlPub(vecRoot)}, {"signing_mldsa_public", mlPub(vecSigning)},
+		{"device_mldsa_public", mlPub(vecDevice)}, {"cert", cert}, {"license", lb}, {"request", qb},
+	}
+	if *update {
+		var b strings.Builder
+		b.WriteString("# LicenseKit protocol v3 test vectors (PROTOCOL.md §13). Development keys: never use them for real licenses.\n")
+		b.WriteString("# Generated by `go test ./protocol -run TestSpecVectors -update`. One \"name hex\" pair per line.\n")
+		for _, w := range want {
+			fmt.Fprintf(&b, "%s %x\n", w.name, w.b)
+		}
+		if err := os.WriteFile("../spec/vectors.txt", []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := vectors(t)
+	for _, w := range want {
+		if !bytes.Equal(file[w.name], w.b) {
+			t.Errorf("spec/vectors.txt %s differs from the generated value", w.name)
+		}
+	}
+
 	// The device side of the vectors.
-	data, _ := hex.DecodeString(vecLicense)
-	got, err := Verify(vecTrustT(t), data, pid, fp)
+	got, err := Verify(vecTrustT(t), file["license"], pid, fp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +279,7 @@ func TestCodeErrors(t *testing.T) {
 func TestLicenseRejections(t *testing.T) {
 	pid, fp := vecIDs(t)
 	tr := vecTrustT(t)
-	data, _ := hex.DecodeString(vecLicense)
+	data := vecLicenseBytes(t)
 	other, _ := ProductID("other-app")
 	if _, err := Verify(tr, data, other, fp); kindOf(err) != WrongProduct {
 		t.Errorf("wrong product: %v", err)
@@ -202,14 +289,14 @@ func TestLicenseRejections(t *testing.T) {
 	if _, err := Verify(tr, data, pid, fp2); kindOf(err) != WrongDevice {
 		t.Errorf("wrong device: %v", err)
 	}
-	// Every flipped bit in the signed part or the certificate is rejected.
+	// A flipped bit anywhere in the signed part, the signature or the
+	// certificate is rejected. Every byte is tested, with a different bit
+	// each time (every bit of all 18 KB takes too long with ML-DSA).
 	for i := range data {
-		for bit := 0; bit < 8; bit++ {
-			bad := bytes.Clone(data)
-			bad[i] ^= 1 << bit
-			if _, err := Verify(tr, bad, pid, fp); err == nil {
-				t.Fatalf("byte %d bit %d accepted", i, bit)
-			}
+		bad := bytes.Clone(data)
+		bad[i] ^= 1 << (i % 8)
+		if _, err := Verify(tr, bad, pid, fp); err == nil {
+			t.Fatalf("byte %d bit %d accepted", i, i%8)
 		}
 	}
 	if _, err := Verify(tr, data[:len(data)-1], pid, fp); err == nil {
@@ -219,7 +306,7 @@ func TestLicenseRejections(t *testing.T) {
 		t.Fatal("trailing byte accepted")
 	}
 	// An untrusted root, a distrusted signing key, and a key signed by nobody trusted.
-	other1, _ := ParseTrust("r2:" + vecTrust[3:])
+	other1, _ := ParseTrust("h2:" + vecTrust[3:])
 	if _, err := Verify(other1, data, pid, fp); kindOf(err) != Untrusted {
 		t.Errorf("other root number: %v", err)
 	}
@@ -227,8 +314,8 @@ func TestLicenseRejections(t *testing.T) {
 	if _, err := Verify(dis, data, pid, fp); kindOf(err) != Untrusted {
 		t.Errorf("distrusted key: %v", err)
 	}
-	_, rogue, _ := ed25519.GenerateKey(nil)
-	c := &Cert{KeyNumber: 1, PublicKey: rogue.Public().(ed25519.PublicKey), CreatedDay: 1}
+	rogue, _ := GenerateKey()
+	c := &Cert{KeyNumber: 1, PublicKey: rogue.Public(), CreatedDay: 1}
 	c.Sign(1, rogue)
 	l := vecLicenseT(t)
 	rb, err := l.Sign(c, rogue)
@@ -279,7 +366,7 @@ func TestRenewalChain(t *testing.T) {
 
 func TestPerpetualLicense(t *testing.T) {
 	pid, fp := vecIDs(t)
-	l := &License{ProductID: pid, Fingerprint: fp, Source: SourceApp, DeviceKey: vecDevice.Public().(ed25519.PublicKey), ID: 7, IssuedDay: 2520}
+	l := &License{ProductID: pid, Fingerprint: fp, Source: SourceApp, DeviceKey: vecDevice.Public(), ID: 7, IssuedDay: 2520}
 	b, err := l.Sign(vecCertT(), vecSigning)
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +383,7 @@ func TestPerpetualLicense(t *testing.T) {
 }
 
 func TestRequestAndRelease(t *testing.T) {
-	data, _ := hex.DecodeString(vecRequest)
+	data := vectors(t)["request"]
 	q, err := ParseRequest(data)
 	if err != nil || q.KeyHash != vecKey.Hash() || q.Created != 1795000000 {
 		t.Fatalf("%v %+v", err, q)
@@ -309,7 +396,7 @@ func TestRequestAndRelease(t *testing.T) {
 		}
 	}
 	pid, fp := vecIDs(t)
-	rel := &Release{ProductID: pid, Fingerprint: fp, LicenseID: 0x5a3c91, DeviceKey: vecDevice.Public().(ed25519.PublicKey)}
+	rel := &Release{ProductID: pid, Fingerprint: fp, LicenseID: 0x5a3c91, DeviceKey: vecDevice.Public()}
 	rel.Nonce[0] = 9
 	rb, err := rel.Sign(vecDevice)
 	if err != nil {
@@ -319,7 +406,10 @@ func TestRequestAndRelease(t *testing.T) {
 	if err != nil || got.LicenseID != rel.LicenseID || got.Nonce != rel.Nonce {
 		t.Fatalf("%v %+v", err, got)
 	}
-	receipt := got.Receipt(vecCertT(), vecSigning)
+	receipt, err := got.Receipt(vecCertT(), vecSigning)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := rel.CheckReceipt(vecTrustT(t), receipt); err != nil {
 		t.Fatal(err)
 	}
@@ -327,13 +417,16 @@ func TestRequestAndRelease(t *testing.T) {
 	if err := rel.CheckReceipt(vecTrustT(t), receipt); err == nil {
 		t.Fatal("receipt for another nonce accepted")
 	}
-	if _, err := (&Request{DeviceKey: vecDevice.Public().(ed25519.PublicKey)}).Sign(vecSigning); err == nil {
+	if _, err := got.Receipt(vecCertT(), vecDevice); err == nil {
+		t.Fatal("receipt signed with a key its certificate does not name")
+	}
+	if _, err := (&Request{DeviceKey: vecDevice.Public()}).Sign(vecSigning); err == nil {
 		t.Fatal("request signed with a key it does not name")
 	}
 }
 
 func TestTrustParsing(t *testing.T) {
-	good := vecTrust + ",r2:" + strings.Repeat("ab", 32) + ",-s3,-s1,url=https://activate.example.com/,product=example-app"
+	good := vecTrust + ",h2:" + strings.Repeat("ab", 32) + ",-s3,-s1,url=https://activate.example.com/,product=example-app"
 	tr, err := ParseTrust(" " + strings.ReplaceAll(good, ",", " , ") + " ")
 	if err != nil {
 		t.Fatal(err)
@@ -344,10 +437,11 @@ func TestTrustParsing(t *testing.T) {
 	if again, _ := ParseTrust(tr.String()); again.String() != tr.String() {
 		t.Fatal("canonical form does not round-trip")
 	}
-	for _, bad := range []string{"", "-s1", "r1:abcd", "r0:" + strings.Repeat("ab", 32), "r1:" + strings.Repeat("AB", 32),
+	for _, bad := range []string{"", "-s1", "h1:abcd", "h0:" + strings.Repeat("ab", 32), "h1:" + strings.Repeat("AB", 32),
+		"r1:" + strings.Repeat("ab", 32), "h1:" + strings.Repeat("ab", 1984),
 		vecTrust + "," + vecTrust, "x1", vecTrust + ",url=http://example.com", vecTrust + ",-s0",
 		vecTrust + ",product=", vecTrust + ",product=Example App", vecTrust + ",product=example-app,product=other-app",
-		vecTrust + ",r2:" + strings.Repeat("ab", 32) + ",r3:" + strings.Repeat("ac", 32) + ",r4:" + strings.Repeat("ad", 32) + ",r5:" + strings.Repeat("ae", 32)} {
+		vecTrust + ",h2:" + strings.Repeat("ab", 32) + ",h3:" + strings.Repeat("ac", 32) + ",h4:" + strings.Repeat("ad", 32) + ",h5:" + strings.Repeat("ae", 32)} {
 		if _, err := ParseTrust(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
@@ -414,9 +508,10 @@ func TestSlugsAndDays(t *testing.T) {
 }
 
 func FuzzParse(f *testing.F) {
-	lic, _ := hex.DecodeString(vecLicense)
-	req, _ := hex.DecodeString(vecRequest)
+	v := vectors(f)
+	lic, req := v["license"], v["request"]
 	f.Add(lic)
+	f.Add(v["cert"])
 	f.Add(req)
 	f.Add([]byte(vecRenewal))
 	f.Add(Armor(LabelLicense, nil, lic))

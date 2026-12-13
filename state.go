@@ -9,13 +9,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aqobadi/licensekit/protocol"
 )
 
 // Files in the state directory (spec §11).
 const (
 	licenseFile   = "license"    // the armored license
 	renewalFile   = "renewal"    // the latest applied renewal code
-	deviceKeyFile = "device.key" // this installation's Ed25519 seed (hex)
+	deviceKeyFile = "device.key" // this installation's hybrid key seed (hex, 64 bytes)
 	clockFile     = "clock"      // the clock high-water mark
 )
 
@@ -84,8 +86,10 @@ func writeAtomic(path string, data []byte) error {
 	return nil
 }
 
-// maxStateFile bounds every state file read.
-const maxStateFile = 16 << 10
+// maxStateFile bounds every state file read. The license file is the
+// largest: a hybrid-signed license is about 25 KB armored and at most
+// protocol.MaxInputBytes.
+const maxStateFile = protocol.MaxInputBytes
 
 // readSmall reads a small regular file. Symlinks, FIFOs and devices are
 // refused so a planted special file cannot block or redirect the SDK.

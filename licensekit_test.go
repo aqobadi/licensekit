@@ -400,3 +400,37 @@ func FuzzApply(f *testing.F) {
 		}
 	})
 }
+
+// A device key from LicenseKit v0.1 (a 32-byte Ed25519 seed) is replaced by
+// a hybrid key, and a hybrid-signed license larger than the old 16 KiB
+// state file limit survives a restart.
+func TestOldDeviceKeyReplacedAndLargeLicenseSaved(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, licensekit.DeviceKeyFile)
+	if err := os.WriteFile(keyFile, []byte(strings.Repeat("ab", 32)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := h.open(dir, "device-one-0001")
+	_, req, err := l.RequestFile(h.iss.NewKey(licensekittest.Terms{Expires: day("2027-11-25")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, _ := os.ReadFile(keyFile)
+	if got := len(strings.TrimSpace(string(seed))); got != 128 {
+		t.Fatalf("device key file holds %d hex digits, want 128", got)
+	}
+	file, err := h.iss.LicenseFile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(file) <= 16<<10 {
+		t.Fatalf("license file is only %d bytes", len(file))
+	}
+	if err := l.Apply(string(file)); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.open(dir, "device-one-0001").Status(); s.State != licensekit.Active {
+		t.Fatalf("after restart: %+v", s)
+	}
+}

@@ -6,7 +6,7 @@ const (
 	PathChallenge = "/api/v1/challenge"
 	PathSetup     = "/api/v1/setup"
 	PathRelease   = "/api/v1/deactivate"
-	MaxAPIBody    = 8 << 10
+	MaxAPIBody    = 32 << 10
 )
 
 // ChallengeResponse carries a single-use nonce. When Work is above zero the

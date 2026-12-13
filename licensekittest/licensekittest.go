@@ -7,7 +7,6 @@
 package licensekittest
 
 import (
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -43,7 +42,7 @@ type Issuer struct {
 
 	productID   [16]byte
 	openProduct string
-	signing     ed25519.PrivateKey
+	signing     *protocol.PrivateKey
 	cert        *protocol.Cert
 	trust       *protocol.Trust
 
@@ -62,7 +61,7 @@ type sold struct {
 type seat struct {
 	fingerprint [15]byte
 	source      byte
-	device      ed25519.PublicKey
+	device      protocol.PublicKey
 	seed        [32]byte
 	base, n     uint16
 }
@@ -83,15 +82,21 @@ func New(t testing.TB, product string) *Issuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, root, _ := ed25519.GenerateKey(rand.Reader)
-	_, signing, _ := ed25519.GenerateKey(rand.Reader)
+	root, err := protocol.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signing, err := protocol.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	i := &Issuer{Product: product, Now: time.Now, productID: pid, openProduct: registration, signing: signing,
 		keys: map[[32]byte]*sold{}, nonces: map[[32]byte]bool{}, nextID: 0x10000}
-	i.cert = &protocol.Cert{KeyNumber: 1, PublicKey: signing.Public().(ed25519.PublicKey), CreatedDay: 1}
+	i.cert = &protocol.Cert{KeyNumber: 1, PublicKey: signing.Public(), CreatedDay: 1}
 	if err := i.cert.Sign(1, root); err != nil {
 		t.Fatal(err)
 	}
-	i.trust = &protocol.Trust{Roots: map[uint8]ed25519.PublicKey{1: root.Public().(ed25519.PublicKey)}, Distrusted: map[uint16]bool{}}
+	i.trust = &protocol.Trust{Roots: map[uint8][32]byte{1: protocol.RootHash(root.Public())}, Distrusted: map[uint16]bool{}}
 	i.trust.Product = product
 	register(t, registration, i.trust)
 	return i
@@ -332,7 +337,12 @@ func (i *Issuer) Server(t testing.TB) string {
 			fail(w, protocol.ErrNotSetUp)
 			return
 		}
-		reply(w, http.StatusOK, protocol.ReleaseResponse{Receipt: q.Receipt(i.cert, i.signing)})
+		receipt, err := q.Receipt(i.cert, i.signing)
+		if err != nil {
+			fail(w, protocol.ErrUnavailable)
+			return
+		}
+		reply(w, http.StatusOK, protocol.ReleaseResponse{Receipt: receipt})
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
