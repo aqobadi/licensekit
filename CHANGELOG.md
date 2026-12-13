@@ -20,6 +20,7 @@ Manager with new keys.
   (`GOFIPS140=v1.0.0`).
 - `protocol`: new `PublicKey`, `PrivateKey`, `GenerateKey`, `NewPrivateKey`, `RootHash`,
   `CryptoAvailable` and `ErrNoMLDSA`; `Trust.Roots` holds root hashes; `Release.Receipt` returns an error.
+- README rewritten as a short step-by-step guide.
 - `spec/verify.py` verifies ML-DSA-65 itself (FIPS 204, standard library only); full vector bytes are in
   `spec/vectors.txt`.
 

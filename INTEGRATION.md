@@ -116,7 +116,7 @@ An empty first argument uses the product in the build value. Keep the returned `
 
 To upgrade an existing integration, update the SDK, copy the build value from the existing product's page, and change the first argument to an empty string. The product ID and saved activation carry over with the same product and installation state. Older SDKs use the legacy value in Signing settings and an explicit slug.
 
-The default storage is per OS user and product. For a server, a container or a shared installation, pass `Options.StateDir` on persistent storage that the service account can write. In a container or an environment without a stable OS identity, also supply a stable, unique `Options.DeviceID` (8–256 bytes), persisted with the state directory and different for each installation. For a local web app, the machine or container running the Go process is the licensed computer.
+The default storage is per OS user and product: `licensekit/<product>` under `~/.local/share` (Linux), `~/Library/Application Support` (macOS) or `%LOCALAPPDATA%` (Windows). It holds the license, the latest renewal code, this installation's device key and the clock check. For a server, a container or a shared installation, pass `Options.StateDir` on persistent storage that the service account can write. In a container or an environment without a stable OS identity, also supply a stable, unique `Options.DeviceID` (8–256 bytes), persisted with the state directory and different for each installation. Anyone who copies that ID and the state can reuse the license; that is the trade-off of containers. For a local web app, the machine or container running the Go process is the licensed computer.
 
 ## 4. Add the License page
 

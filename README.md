@@ -1,117 +1,128 @@
 # LicenseKit
 
-License checks for License-ZG apps (Gozar, Moro AI and future products).
-Standard library only, Go 1.27.4+, Linux/macOS/Windows.
+**License checks for Go apps sold through License-ZG.** Customers enter a short key once, online;
+after that the app works offline.
 
-Customers type one short key once, online, and the app then works offline:
+- Standard library only · Go 1.27.4+ · Linux, macOS and Windows
+- No keys or secrets in your code: the trust comes from one build value
+- Quantum-safe signatures (Ed25519 + ML-DSA-65)
+- A ready-made License page for web apps, and a test issuer for your tests
 
-```text
-Vendor sends a license key     47E6-R5Q1-6VC8-KBJT-3YHP-XCK0      the app activates over the internet, once
-Vendor sends a renewal code    481D-H145-4JQW-E5FZ-Z5RC-YSQJ      typed in the app, works offline
-No internet at setup?          the app saves a request file → the vendor answers with a .license file
-Moving to another computer?    "Deactivate this computer" (online), then the same key on the new one
+## What your customers do
+
+| When | They |
+|---|---|
+| They buy | Type the license key, such as `47E6-R5Q1-6VC8-KBJT-3YHP-XCK0`. The app activates online, once. |
+| They renew | Type a renewal code. It works offline. |
+| They have no internet | Save a request file and send it to you. Open the `.license` file you send back. |
+| They change computers | Click **Deactivate this computer**, then enter the same key on the new one. |
+
+## Add it to your app
+
+### 1. Install
+
+```sh
+go get github.com/aqobadi/licensekit@latest
 ```
 
-For a complete walkthrough, see the [developer integration guide](INTEGRATION.md).
-To delegate the implementation, copy the [coding-agent prompt](INTEGRATION-PROMPT.md).
-
-## Quick start
-
-1. Install a pinned release that supports product build values.
-   Versions and their changes: [CHANGELOG](CHANGELOG.md).
-2. Open licensing for the product identified by the build and mount the ready-made License page:
+### 2. Open the license at startup
 
 ```go
-import (
-    "github.com/aqobadi/licensekit"
-    "github.com/aqobadi/licensekit/licenseui"
-)
-
 lic, err := licensekit.Open("", licensekit.Options{})
-if err != nil { /* *licensekit.Error: show err.Message; Kind tells you why */ }
-
-mux.Handle("/settings/license/", http.StripPrefix("/settings/license",
-    requireAdmin(licenseui.Handler(lic, licenseui.Options{Name: "Moro AI"}))))
-
-if lic.Status().State != licensekit.Active { /* pause licensed work */ }
-if lic.Has("export") { /* a separately sold feature */ }
+if err != nil {
+    log.Fatal(err) // *licensekit.Error: show err.Message to the user
+}
 ```
 
-3. Set `LICENSEKIT_BUILD` once in your CI (value from the product page in the Manager), never in code.
-   GitHub Actions, Docker and Coolify examples: [INTEGRATION.md §2](INTEGRATION.md#2-set-licensekit_build-once-in-your-ci-not-in-code).
-   To run the app on your computer, export it plus `GOFLAGS` and use plain `go run`:
+Keep `lic` for the life of the process; it is safe to share between goroutines.
 
-   ```sh
-   export LICENSEKIT_BUILD='h1:…,h2:…,url=…,product=example-app'
-   export GOFLAGS="-ldflags=-X=github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD"
-   ```
+### 3. Add the License page
+
+For a web app, mount the ready-made page behind your admin login:
+
+```go
+page := licenseui.Handler(lic, licenseui.Options{Name: "Example App"})
+mux.Handle("/settings/license/",
+    http.StripPrefix("/settings/license", requireAdmin(page)))
+```
+
+No web UI? Use `online.Enter`, `lic.Apply`, `lic.RequestFile` and `online.Deactivate`
+([INTEGRATION.md §4](INTEGRATION.md#4-add-the-license-page)).
+
+### 4. Check the license where work runs
+
+```go
+if lic.Status().State != licensekit.Active {
+    // pause licensed work; keep the License page and the user's data reachable
+}
+if lic.Has("export") {
+    // a separately sold feature
+}
+```
+
+<details>
+<summary>Suggested behavior for each state</summary>
+
+| `Status().State` | Suggested behavior |
+|---|---|
+| `Active` | Full access. Remind about renewal when `!Perpetual && DaysLeft <= 30` (the License page does). |
+| `NotActivated` | Send an administrator to the License page. |
+| `Expired` | Block licensed work; keep data readable and exportable. A renewal code restores access. |
+| `WrongDevice` | The saved license is for another computer: activate this one with the license key. |
+| `ClockProblem` | Ask the user to correct the date and time. |
+| `Invalid` | This build no longer trusts the saved license: activate again with the license key. |
+
+</details>
+
+### 5. Build with your product's build value
+
+Copy **LICENSEKIT_BUILD** from your product's page in the License-ZG Manager and set it once in your
+CI. It isn't secret, but it never goes in code.
 
 ```sh
 go build -ldflags "-X github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD" ./...
 ```
 
-That's all. There is no bundle file, no key in your code and no CLI. A build without the setting opens
-with `NotConfigured` ("This build of the app has no licensing configuration"), so it can't ship by accident.
+For local `go run` and `go test`, export it once per shell:
 
-## The API
+```sh
+export LICENSEKIT_BUILD='h1:…,h2:…,url=…,product=example-app'
+export GOFLAGS="-ldflags=-X=github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD"
+```
 
-| Call | Use |
+Without it, `Open` reports `NotConfigured`, so an unlicensed build can't ship by accident. CI examples:
+[INTEGRATION.md §2](INTEGRATION.md#2-set-licensekit_build-once-in-your-ci-not-in-code).
+
+### 6. Test without real keys
+
+```go
+iss := licensekittest.New(t, "")
+lic := iss.Open(t, licensekit.Options{ServerURL: iss.Server(t)})
+key := iss.NewKey(licensekittest.Terms{Features: []string{"export"}})
+err := online.Enter(t.Context(), lic, key) // activates against a throwaway server
+```
+
+That's it. Full walkthrough: [INTEGRATION.md](INTEGRATION.md). To hand the work to a coding agent:
+[INTEGRATION-PROMPT.md](INTEGRATION-PROMPT.md).
+
+## Good to know
+
+- **Storage:** per OS user by default. Servers and installers set `Options.StateDir`.
+- **Containers:** the image's machine ID is refused (`DeviceUnavailable`). Set a stable, unique
+  `Options.DeviceID` (8–256 bytes) and keep it and `StateDir` on a persistent volume.
+- **Server address:** override it with `Options.ServerURL` or `LICENSEKIT_SERVER_URL`. A fake server
+  can only fail; it can't produce a license your build accepts.
+- **Security:** each license is bound to one product and one computer and carries a quantum-safe
+  signature. Like all offline licensing, it can't stop someone who patches your binary
+  ([SECURITY.md](SECURITY.md)).
+
+## Documentation
+
+| Document | For |
 |---|---|
-| `licensekit.Open("", opts)` | Once at startup; keep the `*License` (safe for concurrent use) |
-| `lic.Status()` | `State`, `Expires`, `DaysLeft`, `Perpetual`, `Entitlements`, `CanDeactivate`, `Message` |
-| `lic.Has("key")` | A feature is licensed and the license is `Active` |
-| `lic.Apply(text)` | A renewal code or `.license` file contents (offline) |
-| `lic.RequestFile(licenseKey)` | The request file for a computer without internet |
-| `online.Enter(ctx, lic, text)` | What the customer typed: a license key activates online, anything else is `Apply` |
-| `online.Deactivate(ctx, lic)` | Give the license back so the key can set up another computer |
-| `licenseui.Handler(lic, opts)` | All of the above as a page (no JavaScript; works under a strict CSP) |
-| `licensekittest.New(t, "")` | A throwaway issuer and activation server for your tests |
-
-Full contract: [API.md](API.md).
-
-## What your app decides
-
-The SDK reports; your app enforces. Recommended policy:
-
-| `Status().State` | Suggested behavior |
-|---|---|
-| `Active` | Full access. If `!Perpetual && DaysLeft <= 30`, show a renewal reminder (the License page does). |
-| `NotActivated` | Point an administrator to the License page. |
-| `Expired` | Block licensed work; keep the user's data readable and exportable. A renewal code restores it. |
-| `WrongDevice` | The saved license belongs to another computer: activate this one with the license key. |
-| `ClockProblem` | Ask the user to correct the date and time. |
-| `Invalid` | The build no longer trusts the saved license: activate again with the license key. |
-
-## Where the license is stored
-
-Per user by default (`~/.local/share`, `~/Library/Application Support`, `%LOCALAPPDATA%` under
-`licensekit/<slug>`). Servers and installers pass `Options.StateDir`. The directory holds the license, the
-latest renewal code, this installation's device key and the clock check.
-
-## Containers and servers
-
-Inside Linux containers the SDK refuses the image's machine-id (every container from the image would share
-it) and `Open` returns `DeviceUnavailable`. Supply `Options.DeviceID`: a stable, unique value per installation
-(8–256 bytes), for example a random ID stored in a mounted volume, and keep `StateDir` on the same volume.
-Anyone who copies that value and the state can reuse the license; that is the trade-off of containers.
-
-## The activation server address
-
-The build setting includes the Manager's activation address. It can change without a new build:
-`Options.ServerURL` or the `LICENSEKIT_SERVER_URL` environment variable override it. That is safe: a wrong
-or fake server can only fail, never produce a license this build accepts.
-
-## Honest limits
-
-LicenseKit stops sharing and tampering short of patching your binary: licenses carry a quantum-safe hybrid signature
-(Ed25519 and ML-DSA-65, both required) by a key your roots certify, for this product and this computer; saved state is re-verified on every start; renewal
-codes work only on the computer they were made for; a clock set back by more than 48 hours, or before the
-license was issued, is flagged. Offline software can't stop someone who patches the binary, keeps the clock
-frozen before the expiry, or clones a whole disk or VM. A computer that never goes online again keeps its
-license until its current expiry, even if it was released or the license canceled; it can't be renewed.
-See [SECURITY.md](SECURITY.md).
-
-## Protocol
-
-The formats are specified independently of Go in [PROTOCOL.md](PROTOCOL.md),
-with test vectors and an independent Python verifier (`spec/verify.py`).
+| [INTEGRATION.md](INTEGRATION.md) | Step-by-step integration, CI setup and testing |
+| [INTEGRATION-PROMPT.md](INTEGRATION-PROMPT.md) | A prompt to give a coding agent |
+| [API.md](API.md) | The complete API contract |
+| [SECURITY.md](SECURITY.md) | What LicenseKit guarantees and its limits |
+| [PROTOCOL.md](PROTOCOL.md) | The formats, test vectors and an independent Python verifier |
+| [CHANGELOG.md](CHANGELOG.md) | Versions and what changed |
