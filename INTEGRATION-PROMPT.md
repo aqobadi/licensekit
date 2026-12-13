@@ -18,7 +18,7 @@ reference. Inspect this application's layout, Go toolchain, build scripts, Docke
 background jobs and tests before choosing integration points.
 
 The app needs only the SDK. There is no bundle file to embed, no key to put in code, and no CLI.
-1. go get github.com/aqobadi/licensekit@<version> (Go 1.27.4 or later).
+1. go get github.com/aqobadi/licensekit@<version> (Go 1.27.5 or later).
 2. Call licensekit.Open("", licensekit.Options{...}) once in the process that does the
    licensed work, and reuse the returned *License. Handle Open errors with errors.As on
    *licensekit.Error and show its Message. For servers and containers, set Options.StateDir on

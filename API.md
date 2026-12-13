@@ -1,6 +1,6 @@
 # LicenseKit SDK API
 
-Module `github.com/aqobadi/licensekit`, Go 1.27.4+, standard library only.
+Module `github.com/aqobadi/licensekit`, Go 1.27.5+, standard library only.
 
 | Package | Network | Purpose |
 |---|---|---|

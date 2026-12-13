@@ -2,7 +2,7 @@
 
 LicenseKit lets a Go app enforce product- and computer-bound licenses. The customer enters a short license key once; the app activates online and then works offline. Renewals are short codes typed offline. A computer without internet uses a request file and a `.license` file instead. Staff do everything in Zurvan App Manager.
 
-Use Go **1.27.4 or newer**. LicenseKit supports Linux, macOS and Windows and uses only the Go standard library. The core package makes no network calls; only `licensekit/online` and `licensekit/licenseui` use the network, and only when someone activates or deactivates.
+Use Go **1.27.5 or newer**. LicenseKit supports Linux, macOS and Windows and uses only the Go standard library. The core package makes no network calls; only `licensekit/online` and `licensekit/licenseui` use the network, and only when someone activates or deactivates.
 
 ## 1. Add the dependency
 

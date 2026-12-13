@@ -3,7 +3,7 @@
 **License checks for Go apps sold through Zurvan App Manager.** Customers enter a short key once, online;
 after that the app works offline.
 
-- Standard library only · Go 1.27.4+ · Linux, macOS and Windows
+- Standard library only · Go 1.27.5+ · Linux, macOS and Windows
 - No keys or secrets in your code: the trust comes from one build value
 - Quantum-safe signatures (Ed25519 + ML-DSA-65)
 - A ready-made License page for web apps, and a test issuer for your tests

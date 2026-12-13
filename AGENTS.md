@@ -1,7 +1,7 @@
 # Rules for this repository
 
 `github.com/aqobadi/licensekit` is the **public** LicenseKit SDK: Go, standard library only,
-Go 1.27.4+. Start with [README.md](README.md); the formats are in [PROTOCOL.md](PROTOCOL.md) and the
+Go 1.27.5+. Start with [README.md](README.md); the formats are in [PROTOCOL.md](PROTOCOL.md) and the
 API in [API.md](API.md).
 
 ## This repository is public

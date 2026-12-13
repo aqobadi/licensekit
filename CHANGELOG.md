@@ -5,6 +5,9 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+- Requires Go 1.27.5 or newer (security fixes to `net/http`, `mime/multipart` and `encoding/json`). No API,
+  protocol or behavior change.
+
 ## v0.3.0 — 2026-12-13
 
 - The Manager is now called Zurvan App Manager; the docs say so. No API, protocol or behavior change.
