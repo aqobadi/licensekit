@@ -1,4 +1,4 @@
-// Package protocol implements the License-ZG licensing protocol v2
+// Package protocol implements the Zurvan licensing protocol v2
 // (PROTOCOL.md in the module root): typed codes (license keys and renewal codes)
 // in Crockford Base32 with a CRC-16 typo check, signing-key certificates,
 // device-bound licenses, renewal chains, and the signed requests apps send

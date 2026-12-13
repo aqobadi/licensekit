@@ -1,6 +1,6 @@
 # LicenseKit protocol v3 (normative)
 
-This document is the normative specification of the License-ZG licensing protocol v3: protocol v2
+This document is the normative specification of the Zurvan licensing protocol v3: protocol v2
 with every Ed25519 key and signature replaced by a quantum-safe hybrid of Ed25519 and ML-DSA-65
 (§1.1). Two
 implementations exist: `protocol` (Go) and `spec/verify.py` (Python, written from this

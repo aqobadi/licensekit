@@ -1,4 +1,4 @@
-// Package licensekittest is a throwaway License-ZG Manager for an
+// Package licensekittest is a throwaway Zurvan App Manager for an
 // application's tests. It makes licensekit.Open trust a fresh test root for
 // one product, issues license keys, license files and renewal codes, and
 // serves the activation API, so tests never need real keys or a network.
@@ -35,7 +35,7 @@ type Terms struct {
 	Features []string
 }
 
-// Issuer issues licenses for one product, like a License-ZG Manager.
+// Issuer issues licenses for one product, like a Zurvan App Manager.
 type Issuer struct {
 	Product string
 	Now     func() time.Time // defaults to time.Now

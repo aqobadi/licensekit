@@ -1,5 +1,5 @@
 // Package online activates and deactivates a licensekit license through the
-// License-ZG activation API. It is the only SDK package that uses the
+// Zurvan App Manager activation API. It is the only SDK package that uses the
 // network, and only when the customer enters a license key or deactivates.
 // After setup the app works offline; renewals are typed codes.
 package online

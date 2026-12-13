@@ -1,6 +1,6 @@
 # LicenseKit
 
-**License checks for Go apps sold through License-ZG.** Customers enter a short key once, online;
+**License checks for Go apps sold through Zurvan App Manager.** Customers enter a short key once, online;
 after that the app works offline.
 
 - Standard library only · Go 1.27.4+ · Linux, macOS and Windows
@@ -76,7 +76,7 @@ if lic.Has("export") {
 
 ### 5. Build with your product's build value
 
-Copy **LICENSEKIT_BUILD** from your product's page in the License-ZG Manager and set it once in your
+Copy **LICENSEKIT_BUILD** from your product's page in Zurvan App Manager and set it once in your
 CI. It isn't secret, but it never goes in code.
 
 ```sh

@@ -3,7 +3,7 @@
 Copy the block into your coding agent in the consuming app's repository. Fill in what you know; the agent infers routine choices from the app and flags anything that needs an owner decision.
 
 ```text
-Integrate License-ZG LicenseKit into this Go application and verify it through the app's normal entry points.
+Integrate LicenseKit into this Go application and verify it through the app's normal entry points.
 
 Project details
 - LicenseKit version (a release with product build values):

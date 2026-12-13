@@ -20,7 +20,7 @@ the publishing workflow) rejects the patterns it can recognize; it can't recogni
 each change yourself.
 
 The design needs no secrets in this repository: apps receive only public root keys, through their
-build (see README), and private keys never leave the License-ZG Manager.
+build (see README), and private keys never leave Zurvan App Manager.
 
 ## How changes arrive
 

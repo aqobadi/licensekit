@@ -1,4 +1,4 @@
-// Package licensekit checks License-ZG licenses inside an application.
+// Package licensekit checks Zurvan App Manager licenses inside an application.
 //
 // Call Open with an empty product to use the build setting, then Status and Has to enforce the
 // license, and Apply for renewal codes and license files. Activation with a
@@ -27,7 +27,7 @@ import (
 //
 //	-ldflags "-X github.com/aqobadi/licensekit.build=<value>"
 //
-// where the value comes from the product's page in the License-ZG Manager.
+// where the value comes from the product's page in Zurvan App Manager.
 // It is unexported, so nothing at run time can change it.
 var build string
 

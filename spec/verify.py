@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent verifier for the License-ZG licensing protocol v3.
+"""Independent verifier for the Zurvan licensing protocol v3.
 
 Written only from PROTOCOL.md, with no Go code. Uses the Python
 standard library, the RFC 8032 section 6 reference Ed25519 code, and

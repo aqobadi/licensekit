@@ -1,6 +1,6 @@
 # Integrate LicenseKit into a Go app
 
-LicenseKit lets a Go app enforce product- and computer-bound licenses. The customer enters a short license key once; the app activates online and then works offline. Renewals are short codes typed offline. A computer without internet uses a request file and a `.license` file instead. Staff do everything in License-ZG Manager.
+LicenseKit lets a Go app enforce product- and computer-bound licenses. The customer enters a short license key once; the app activates online and then works offline. Renewals are short codes typed offline. A computer without internet uses a request file and a `.license` file instead. Staff do everything in Zurvan App Manager.
 
 Use Go **1.27.4 or newer**. LicenseKit supports Linux, macOS and Windows and uses only the Go standard library. The core package makes no network calls; only `licensekit/online` and `licensekit/licenseui` use the network, and only when someone activates or deactivates.
 
@@ -17,7 +17,7 @@ and needs no token or `GOPRIVATE` setting.
 
 ## 2. Set LICENSEKIT_BUILD (once, in your CI, not in code)
 
-Copy **LICENSEKIT_BUILD** from the product page in the License-ZG Manager. It contains public keys,
+Copy **LICENSEKIT_BUILD** from the product page in Zurvan App Manager. It contains public keys,
 the activation address and the automatically assigned product identity. The app gets it **when it is built**:
 
 ```sh
@@ -87,7 +87,7 @@ Notes:
   `LDFLAGS += -X github.com/aqobadi/licensekit.build=$(LICENSEKIT_BUILD)`; `make` reads the environment.
 - Keep the two lines in a git-ignored `.env`/`.envrc` file or your shell profile, not in the repository.
   `go env -w GOFLAGS=…` also works, but applies to every Go project on the machine.
-- **Testing against a local Manager:** run it (`license-zg serve --local DIR`, or `make dev` in the
+- **Testing against a local Manager:** run it (`zurvan-manager serve --local DIR`, or `make dev` in the
   Manager's repository), create its signing identity and a product, and copy that product’s `LICENSEKIT_BUILD`
   (`url=http://127.0.0.1:47820`). Licenses from your production Manager don't work in such a build, and
   the other way round. That is intended.
