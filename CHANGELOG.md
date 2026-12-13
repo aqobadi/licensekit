@@ -5,6 +5,8 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+## v0.2.0 — 2026-12-13
+
 **Breaking: quantum-safe signatures (protocol v3).** Rebuild apps with a new `LICENSEKIT_BUILD` value from a
 Manager with new keys.
 
