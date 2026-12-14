@@ -5,6 +5,8 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+## v0.4.0 — 2026-12-13
+
 - Requires Go 1.27.5 or newer (security fixes to `net/http`, `mime/multipart` and `encoding/json`). No API,
   protocol or behavior change.
 
