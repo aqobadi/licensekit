@@ -4,8 +4,8 @@
 // license, and Apply for renewal codes and license files. Activation with a
 // license key goes online once through package licensekit/online (or the
 // ready-made page in licensekit/licenseui). This package makes no network
-// requests. The trusted keys come from the build (see README.md), never
-// from code, files or the environment.
+// requests. The trusted keys are compiled into the app (see SetBuild and
+// README.md), never read from files, the environment or the network.
 package licensekit
 
 import (
@@ -22,14 +22,6 @@ import (
 	"github.com/aqobadi/licensekit/internal/bridge"
 	"github.com/aqobadi/licensekit/protocol"
 )
-
-// build is the licensing configuration of this build, set with
-//
-//	-ldflags "-X github.com/aqobadi/licensekit.build=<value>"
-//
-// where the value comes from the product's page in Zurvan App Manager.
-// It is unexported, so nothing at run time can change it.
-var build string
 
 // Options configures Open. The zero value is the recommended default.
 type Options struct {
@@ -51,6 +43,15 @@ type Options struct {
 	// LICENSEKIT_SERVER_URL environment variable does the same. It is safe
 	// to change: a wrong server can only fail, never grant a license.
 	ServerURL string
+
+	// ComputerName is how this computer or installation appears to staff in
+	// Zurvan App Manager after online setup, for example the name an
+	// administrator gave this installation. Empty sends the host name. It
+	// is not verified and only helps staff tell installations apart.
+	ComputerName string
+
+	// HideComputerName sends no computer name at online setup.
+	HideComputerName bool
 }
 
 // State is the licensing state reported by Status.
@@ -94,6 +95,7 @@ type License struct {
 	productID [16]byte
 	trust     *protocol.Trust
 	server    string
+	name      string // computer name sent at online setup, may be empty
 	fp        [15]byte
 	source    byte
 	dir       string
@@ -134,10 +136,10 @@ func open(product string, opts Options, now func() time.Time) (*License, error) 
 	if product == "" {
 		product = trust.Product
 		if product == "" {
-			return nil, &Error{Kind: NotConfigured, Message: messages[NotConfigured], err: errors.New("use LICENSEKIT_BUILD from the product page")}
+			return nil, &Error{Kind: NotConfigured, Message: messages[NotConfigured], err: errors.New("the build value names no product: use zurvan_license.go from the product page")}
 		}
 	} else if trust.Product != "" && trust.Product != product {
-		return nil, &Error{Kind: NotConfigured, Message: messages[NotConfigured], err: errors.New("LICENSEKIT_BUILD is for a different product")}
+		return nil, &Error{Kind: NotConfigured, Message: messages[NotConfigured], err: errors.New("the build value is for a different product")}
 	}
 	pid, err := protocol.ProductID(product)
 	if err != nil {
@@ -147,6 +149,7 @@ func open(product string, opts Options, now func() time.Time) (*License, error) 
 	if l.server, err = serverURL(opts.ServerURL, l.trust.ServerURL); err != nil {
 		return nil, &Error{Kind: NotConfigured, Message: messages[NotConfigured], err: err}
 	}
+	l.name = computerName(opts)
 	var identity []byte
 	if opts.DeviceID != "" {
 		l.source, identity = protocol.SourceApp, []byte(opts.DeviceID)
@@ -192,20 +195,6 @@ func open(product string, opts Options, now func() time.Time) (*License, error) 
 	return l, nil
 }
 
-// buildTrust returns the trust compiled into this build, or the throwaway
-// trust a licensekittest test registered for the product.
-func buildTrust(product string) (*protocol.Trust, error) {
-	if bridge.TestTrust != nil {
-		if t := bridge.TestTrust(product); t != nil {
-			return t, nil
-		}
-	}
-	if strings.TrimSpace(build) == "" {
-		return nil, errors.New("this build has no trusted keys: build with -ldflags \"-X github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD\" (see INTEGRATION.md)")
-	}
-	return protocol.ParseTrust(build)
-}
-
 // serverURL resolves the activation API address: Options, then the
 // environment, then the build.
 func serverURL(option, fromBuild string) (string, error) {
@@ -218,6 +207,19 @@ func serverURL(option, fromBuild string) (string, error) {
 		}
 	}
 	return fromBuild, nil
+}
+
+// computerName is the name online setup reports: Options.ComputerName, else
+// the host name, cleaned; empty when hidden or unknown.
+func computerName(opts Options) string {
+	if opts.HideComputerName {
+		return ""
+	}
+	if name := protocol.CleanComputerName(opts.ComputerName); name != "" {
+		return name
+	}
+	host, _ := os.Hostname()
+	return protocol.CleanComputerName(host)
 }
 
 // writable reports whether files can be created in dir.
@@ -521,7 +523,7 @@ func (l *License) ownsLicense() bool {
 
 func (l *License) ops() bridge.Ops {
 	return bridge.Ops{
-		Product: l.product, ProductID: l.productID, ServerURL: l.server, Trust: l.trust,
+		Product: l.product, ProductID: l.productID, ServerURL: l.server, Trust: l.trust, ComputerName: l.name,
 		SetupRequest: func(key protocol.LicenseKey, nonce [32]byte) ([]byte, error) {
 			l.mu.Lock()
 			defer l.mu.Unlock()

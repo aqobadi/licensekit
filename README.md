@@ -74,24 +74,16 @@ if lic.Has("export") {
 
 </details>
 
-### 5. Build with your product's build value
+### 5. Add your product's zurvan_license.go
 
-Copy **LICENSEKIT_BUILD** from your product's page in Zurvan App Manager and set it once in your
-CI. It isn't secret, but it never goes in code.
+Download **zurvan_license.go** from your product's page in Zurvan App Manager, put it next to the app's
+`main.go` and commit it. It holds only public values (root key fingerprints, the activation address and
+the product) and passes them to `licensekit.SetBuild` when the app starts, so plain `go build`,
+`go run` and `docker build` produce a licensed app with no CI variables or `-ldflags`.
 
-```sh
-go build -ldflags "-X github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD" ./...
-```
-
-For local `go run` and `go test`, export it once per shell:
-
-```sh
-export LICENSEKIT_BUILD='h1:…,h2:…,url=…,product=example-app'
-export GOFLAGS="-ldflags=-X=github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD"
-```
-
-Without it, `Open` reports `NotConfigured`, so an unlicensed build can't ship by accident. CI examples:
-[INTEGRATION.md §2](INTEGRATION.md#2-set-licensekit_build-once-in-your-ci-not-in-code).
+Without it, `Open` reports `NotConfigured`, so an unlicensed build can't ship by accident. To build
+against another Manager (for example a local one), `-ldflags "-X github.com/aqobadi/licensekit.build=…"`
+overrides the file. Details: [INTEGRATION.md §2](INTEGRATION.md#2-add-zurvan_licensego-once-committed-with-the-app).
 
 ### 6. Test without real keys
 

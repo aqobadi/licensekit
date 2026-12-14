@@ -25,6 +25,8 @@ type Options struct {
     StateDir  string // default: per-user app data dir /licensekit/<product>
     DeviceID  string // 8–256 bytes; containers and servers without a stable OS identity
     ServerURL string // overrides the build's activation address (also LICENSEKIT_SERVER_URL)
+    ComputerName     string // name staff see after online setup; empty sends the host name
+    HideComputerName bool   // send no name
 }
 
 func (l *License) Status() Status
@@ -47,9 +49,18 @@ type Status struct {
 type Error struct { Kind Kind; Group int; Message string }
 ```
 
-The trusted roots come only from the build:
-`-ldflags "-X github.com/aqobadi/licensekit.build=<build setting>"`. The variable is
-unexported; nothing at run time can change it.
+The trusted roots are compiled into the app, by the `zurvan_license.go` file from the product page:
+
+```go
+func init() {
+	licensekit.SetBuild("h1:…,h2:…,url=…,product=…")
+}
+```
+
+or by `-ldflags "-X github.com/aqobadi/licensekit.build=<build setting>"`, which takes precedence.
+`SetBuild` accepts a value only from a package initializer, before the first `Open`, and only one
+value; otherwise `Open` returns `NotConfigured` with the reason. Nothing read at run time can change
+the trust.
 
 `Kind` values: input (`Empty`, `BadCharacter`, `Incomplete`, `TooLong`, `Typo`, `UnsupportedFormat`,
 `WrongKind`), licenses and renewals (`InvalidLicense`, `OtherComputer`, `WrongRenewal`,

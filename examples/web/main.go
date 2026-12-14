@@ -2,7 +2,9 @@
 // page and enforces the license. Real apps put the page behind their
 // administrator sign-in.
 //
-//	go run -ldflags "-X github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD" . -addr 127.0.0.1:47821
+// Put zurvan_license.go from the Manager's product page in this folder, then
+//
+//	go run . -addr 127.0.0.1:47821
 package main
 
 import (

@@ -17,24 +17,23 @@ github.com/aqobadi/licensekit at that version, and use the SDK source and exampl
 reference. Inspect this application's layout, Go toolchain, build scripts, Dockerfile, startup, UI,
 background jobs and tests before choosing integration points.
 
-The app needs only the SDK. There is no bundle file to embed, no key to put in code, and no CLI.
+The app needs only the SDK and the generated zurvan_license.go. There is no bundle file, no secret, no build variable and no CLI.
 1. go get github.com/aqobadi/licensekit@<version> (Go 1.27.5 or later).
 2. Call licensekit.Open("", licensekit.Options{...}) once in the process that does the
    licensed work, and reuse the returned *License. Handle Open errors with errors.As on
    *licensekit.Error and show its Message. For servers and containers, set Options.StateDir on
    persistent storage and a stable, unique Options.DeviceID per installation, persisted with it.
-   Say which OS account owns the state.
-3. Wire the build setting into every build, never into code: add
-   -X github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD to the existing -ldflags
-   in the Makefile, scripts, CI and Dockerfile (as a build argument). LICENSEKIT_BUILD comes from
-   the product page in the Manager; the owner supplies it in the build
-   environment. Do not read trust from runtime environment variables or files.
-   For local runs, make plain `go run`/`go build` work when the developer exports LICENSEKIT_BUILD
-   and GOFLAGS="-ldflags=-X=github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD" (INTEGRATION.md §2,
-   "On your computer"). If the project passes its own -ldflags (Makefile, scripts), append
-   -X github.com/aqobadi/licensekit.build=$(LICENSEKIT_BUILD) there so `make run` reads the variable.
-   Add a git-ignored .env/.envrc example (no real value) and document both lines in the app's README.
-   Automated tests use licensekittest and need no LICENSEKIT_BUILD.
+   Say which OS account owns the state. If the app has its own name for an installation (a site or
+   instance name in its settings), pass it as Options.ComputerName so staff see it after online
+   setup; otherwise the host name is sent. In containers the host name is usually a random ID.
+3. Licensing settings come from one generated file, zurvan_license.go, which the owner downloads
+   from the product page in the Manager. Ask for it if it isn't in the repository; never write or
+   guess its contents. Commit it next to main.go (package main). It calls licensekit.SetBuild from
+   func init with public values only, so plain go build, go run, Docker and CI builds need no
+   variables or -ldflags. Remove any existing -X github.com/aqobadi/licensekit.build=… from the
+   Makefile, scripts, CI and Dockerfile once the file is committed. Never call SetBuild yourself and
+   never read trust from environment variables, files or flags at run time.
+   Automated tests use licensekittest and need no build value.
 4. Give administrators the License page. For a web app, mount
    licenseui.Handler(lic, licenseui.Options{Name: "<product name>", Support: "<support text>"})
    under the app's existing administrator authentication with http.StripPrefix. For other apps,

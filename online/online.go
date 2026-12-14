@@ -56,16 +56,20 @@ func Activate(ctx context.Context, lic *licensekit.License, licenseKey string) e
 		return lic.Apply(licenseKey) // reports the typo or format problem
 	}
 	ops := bridge.Of(lic)
-	nonce, counter, err := challenge(ctx, ops)
+	ch, counter, err := challenge(ctx, ops)
 	if err != nil {
 		return err
 	}
-	req, err := ops.SetupRequest(key, nonce)
+	req, err := ops.SetupRequest(key, [32]byte(ch.Nonce))
 	if err != nil {
 		return err
+	}
+	in := protocol.SetupRequest{LicenseKey: key.String(), Request: req, Counter: counter}
+	if ch.ComputerName { // older servers refuse the field
+		in.ComputerName = ops.ComputerName
 	}
 	var out protocol.SetupResponse
-	if err := post(ctx, ops, protocol.PathSetup, protocol.SetupRequest{LicenseKey: key.String(), Request: req, Counter: counter}, &out); err != nil {
+	if err := post(ctx, ops, protocol.PathSetup, in, &out); err != nil {
 		return err
 	}
 	return ops.Install(out.License)
@@ -76,11 +80,11 @@ func Activate(ctx context.Context, lic *licensekit.License, licenseKey string) e
 // confirms with a signed receipt.
 func Deactivate(ctx context.Context, lic *licensekit.License) error {
 	ops := bridge.Of(lic)
-	nonce, counter, err := challenge(ctx, ops)
+	ch, counter, err := challenge(ctx, ops)
 	if err != nil {
 		return err
 	}
-	rel, data, err := ops.Release(nonce)
+	rel, data, err := ops.Release([32]byte(ch.Nonce))
 	if err != nil {
 		return err
 	}
@@ -91,25 +95,24 @@ func Deactivate(ctx context.Context, lic *licensekit.License) error {
 	return ops.Released(rel, out.Receipt)
 }
 
-// challenge fetches a nonce and does the proof of work it asks for.
-func challenge(ctx context.Context, ops bridge.Ops) ([32]byte, uint64, error) {
-	var nonce [32]byte
+// challenge fetches a 32-byte nonce and does the proof of work it asks for.
+func challenge(ctx context.Context, ops bridge.Ops) (*protocol.ChallengeResponse, uint64, error) {
 	var ch protocol.ChallengeResponse
 	if err := post(ctx, ops, protocol.PathChallenge, struct{}{}, &ch); err != nil {
-		return nonce, 0, err
+		return nil, 0, err
 	}
 	if len(ch.Nonce) != 32 || ch.Work < 0 || ch.Work > maxWork {
-		return nonce, 0, licensekit.NewError(licensekit.ServerUnavailable, errors.New("malformed challenge"))
+		return nil, 0, licensekit.NewError(licensekit.ServerUnavailable, errors.New("malformed challenge"))
 	}
-	copy(nonce[:], ch.Nonce)
+	nonce := [32]byte(ch.Nonce)
 	var counter uint64
 	for ch.Work > 0 && protocol.WorkBits(nonce, counter) < ch.Work {
 		if counter%4096 == 0 && ctx.Err() != nil {
-			return nonce, 0, licensekit.NewError(licensekit.Offline, ctx.Err())
+			return nil, 0, licensekit.NewError(licensekit.Offline, ctx.Err())
 		}
 		counter++
 	}
-	return nonce, counter, nil
+	return &ch, counter, nil
 }
 
 var errorKinds = map[string]licensekit.Kind{

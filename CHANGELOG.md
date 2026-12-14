@@ -5,6 +5,20 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+- `Options.ComputerName` and `Options.HideComputerName`: at online setup the app reports a name for the
+  computer (by default its host name) so staff can tell a customer's installations apart. It is sent only
+  to a Manager whose challenge says it accepts it (`computer_name`), so new apps still activate against
+  older Managers. Not signed, never trusted. Request files are unchanged and carry no name.
+- `protocol.CleanComputerName` and `protocol.MaxComputerName`; `ChallengeResponse.ComputerName` and
+  `SetupRequest.ComputerName` (optional JSON fields, PROTOCOL.md §10).
+
+- `licensekit.SetBuild(value)` compiles the licensing configuration in from source: the
+  `zurvan_license.go` file from the product page calls it from `func init`, so plain `go build`,
+  `go run` and Docker builds are licensed with no `-ldflags`. It accepts a value only from a package
+  initializer, before the first `Open`, and only one value; otherwise `Open` returns `NotConfigured`
+  with the reason. `-ldflags "-X github.com/aqobadi/licensekit.build=…"` still works and takes
+  precedence. No protocol change.
+
 ## v0.4.0 — 2026-12-13
 
 - Requires Go 1.27.5 or newer (security fixes to `net/http`, `mime/multipart` and `encoding/json`). No API,

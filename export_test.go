@@ -14,3 +14,6 @@ var (
 	ClockFile     = clockFile
 	DeviceKeyFile = deviceKeyFile
 )
+
+// InitCheck reports whether its caller is a package initializer.
+func InitCheck() bool { return calledFromInit("github.com/aqobadi/licensekit.InitCheck") }

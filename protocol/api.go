@@ -1,5 +1,10 @@
 package protocol
 
+import (
+	"strings"
+	"unicode"
+)
+
 // The activation API (spec §10): JSON over HTTPS, POST only. []byte fields
 // are Base64 in JSON.
 const (
@@ -14,6 +19,9 @@ const (
 type ChallengeResponse struct {
 	Nonce []byte `json:"nonce"`
 	Work  int    `json:"work"`
+	// ComputerName reports that the server accepts SetupRequest.ComputerName.
+	// Older servers omit it and refuse requests with unknown fields.
+	ComputerName bool `json:"computer_name,omitempty"`
 }
 
 // SetupRequest asks for a license. Request is a signed Request whose Nonce
@@ -22,6 +30,39 @@ type SetupRequest struct {
 	LicenseKey string `json:"license_key"`
 	Request    []byte `json:"request"`
 	Counter    uint64 `json:"counter"`
+	// ComputerName is the name the computer reports for staff: its host name
+	// or a name the app chose. It is not signed and proves nothing; servers
+	// only show it. Clients send it only when the challenge allows it.
+	ComputerName string `json:"computer_name,omitempty"`
+}
+
+// MaxComputerName is the longest computer name, in characters.
+const MaxComputerName = 64
+
+// CleanComputerName makes a reported computer name safe to store and show:
+// valid UTF-8, control characters as spaces, no invisible formatting
+// characters except the zero-width joiners that Persian and other scripts
+// need, single spaces, and at most MaxComputerName characters. An empty
+// result means no name.
+func CleanComputerName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == unicode.ReplacementChar:
+			return -1
+		case unicode.IsControl(r), unicode.IsSpace(r):
+			return ' '
+		case r == '\u200c' || r == '\u200d': // zero-width non-joiner and joiner
+			return r
+		case unicode.Is(unicode.Cf, r): // bidirectional overrides, zero-width spaces, BOM
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > MaxComputerName {
+		s = strings.TrimSpace(string(r[:MaxComputerName]))
+	}
+	return s
 }
 
 // SetupResponse carries the signed license.

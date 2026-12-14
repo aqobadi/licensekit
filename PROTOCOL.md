@@ -62,7 +62,8 @@ Any other item is an error. The `r<N>:` roots of protocol v2 (Ed25519 public key
 that says the build setting is from an older Manager. The canonical form lists roots by number, then distrust entries by
 number, then `url=` and `product=` when present.
 
-Go apps receive it with `-ldflags "-X github.com/aqobadi/licensekit.build=<setting>"`.
+Go apps compile it in: `licensekit.SetBuild("<setting>")` in a package initializer (the generated
+`zurvan_license.go`), or `-ldflags "-X github.com/aqobadi/licensekit.build=<setting>"`, which takes precedence.
 With a product in the build setting, apps can pass an empty slug to `Open`. An explicit slug
 must agree with the build setting. App builds with older settings still require an explicit slug.
 The activation address may be overridden at run time (option or `LICENSEKIT_SERVER_URL`); that is
@@ -274,9 +275,16 @@ activation address.
 
 | Path | Request | 200 response |
 |---|---|---|
-| `/api/v1/challenge` | `{}` | `{"nonce": 32 bytes, "work": bits}` |
-| `/api/v1/setup` | `{"license_key": text, "request": §8.1 with the nonce, "counter": n}` | `{"license": §6.2}` |
+| `/api/v1/challenge` | `{}` | `{"nonce": 32 bytes, "work": bits, "computer_name": true}` |
+| `/api/v1/setup` | `{"license_key": text, "request": §8.1 with the nonce, "counter": n, "computer_name": text}` | `{"license": §6.2}` |
 | `/api/v1/deactivate` | `{"release": §8.2 with the nonce, "counter": n}` | `{"receipt": §8.3}` |
+
+`computer_name` is optional on both sides. A server that accepts it says `"computer_name": true` in the
+challenge, and only then does a client send it: servers refuse unknown fields, so older servers never
+receive it. It is the name the computer reports for staff (its host name, or one the app chose), at most
+64 characters after cleaning (`protocol.CleanComputerName`: valid UTF-8, no control or invisible
+formatting characters except the zero-width joiners, single spaces). It is not part of the signed
+request, proves nothing, and servers only store and show it.
 
 Every other response is `{"error": code, "message": text}` with code `invalid_key`, `in_use`,
 `moves_exhausted`, `license_expired`, `license_canceled`, `not_set_up`, `bad_challenge`,

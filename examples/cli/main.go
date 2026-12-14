@@ -6,9 +6,9 @@
 //	licensekit-cli request KEY FILE     save a request file for a computer without internet
 //	licensekit-cli deactivate           give the license back so another computer can use the key
 //
-// Build it with the build setting from the Manager product page:
+// Put zurvan_license.go from the Manager's product page in this folder, then
 //
-//	go build -ldflags "-X github.com/aqobadi/licensekit.build=$LICENSEKIT_BUILD" .
+//	go build .
 package main
 
 import (

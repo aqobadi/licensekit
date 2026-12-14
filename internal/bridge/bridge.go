@@ -11,7 +11,9 @@ type Ops struct {
 	Product   string
 	ProductID [16]byte
 	ServerURL string // resolved activation API address, may be empty
-	Trust     *protocol.Trust
+	// ComputerName is sent at online setup when the server accepts it.
+	ComputerName string
+	Trust        *protocol.Trust
 	// SetupRequest returns a signed request for the license key, carrying
 	// the server's challenge nonce.
 	SetupRequest func(key protocol.LicenseKey, nonce [32]byte) ([]byte, error)
