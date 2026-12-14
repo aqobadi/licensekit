@@ -5,6 +5,8 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+## v0.5.0 — 2026-12-13
+
 - `Options.ComputerName` and `Options.HideComputerName`: at online setup the app reports a name for the
   computer (by default its host name) so staff can tell a customer's installations apart. It is sent only
   to a Manager whose challenge says it accepts it (`computer_name`), so new apps still activate against
