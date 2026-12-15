@@ -5,6 +5,8 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+## v0.6.0 — 2026-12-14
+
 - Docs: the README puts `zurvan_license.go` right after installing; INTEGRATION.md covers Docker and
   upgrading from `-ldflags`, several installations per customer with `ComputerName`, and a release
   checklist; SECURITY.md lists exactly what leaves the computer; API.md documents `SetBuild`; the
