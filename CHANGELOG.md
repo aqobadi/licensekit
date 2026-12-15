@@ -5,6 +5,11 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+- Docs: the README puts `zurvan_license.go` right after installing; INTEGRATION.md covers Docker and
+  upgrading from `-ldflags`, several installations per customer with `ComputerName`, and a release
+  checklist; SECURITY.md lists exactly what leaves the computer; API.md documents `SetBuild`; the
+  coding-agent prompt asks about installations and no longer wires `-ldflags`.
+
 ## v0.5.0 — 2026-12-13
 
 - `Options.ComputerName` and `Options.HideComputerName`: at online setup the app reports a name for the

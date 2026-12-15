@@ -22,12 +22,16 @@ package licensekit
 func Open(product string, opts Options) (*License, error)
 
 type Options struct {
-    StateDir  string // default: per-user app data dir /licensekit/<product>
-    DeviceID  string // 8–256 bytes; containers and servers without a stable OS identity
-    ServerURL string // overrides the build's activation address (also LICENSEKIT_SERVER_URL)
+    StateDir         string // default: per-user app data dir /licensekit/<product>
+    DeviceID         string // 8–256 bytes; containers and servers without a stable OS identity
+    ServerURL        string // overrides the build's activation address (also LICENSEKIT_SERVER_URL)
     ComputerName     string // name staff see after online setup; empty sends the host name
-    HideComputerName bool   // send no name
+    HideComputerName bool   // send no computer name at online setup
 }
+
+// SetBuild compiles the licensing configuration in. Call it only from func init,
+// as the generated zurvan_license.go does (v0.5.0+).
+func SetBuild(value string)
 
 func (l *License) Status() Status
 func (l *License) Has(feature string) bool                     // Active and the feature is licensed
@@ -78,7 +82,7 @@ online (`Offline`, `KeyNotValid`, `KeyInUse`, `MovesExhausted`, `LicenseExpired`
 | `Apply` | A `.license` file: verified (§6.3), refused if already expired, saved atomically; a saved renewal stays applied only if it belongs to the new license's chain. A renewal code: needs an installed license and must extend it (`AlreadyApplied` otherwise). A license key: `NeedsOnline`. A request file: `WrongKind`. Failed input never changes saved state. |
 | `RequestFile` | Signs a request with the device key (created on first use) and a zero nonce. It carries the key's hash, never the key. The SDK does not save it. |
 | `online.Enter` | A license key → `online.Activate`; anything else → `Apply`. |
-| `online.Activate` | Challenge (and proof of work if asked, at most 24 bits) → signed request → license → `Apply`. Network failure: `Offline`. |
+| `online.Activate` | Challenge (and proof of work if asked, at most 24 bits) → signed request → license → `Apply`. Sends the computer name (`protocol.CleanComputerName`, at most 64 characters) only when the challenge says the Manager accepts it. Network failure: `Offline`. |
 | `online.Deactivate` | Challenge → signed release → receipt verified against the build's roots → deletes the license and renewal. |
 
 ## 3. licenseui
@@ -99,7 +103,8 @@ code, _ := iss.RenewalCode(key, t2)
 licensekittest.UseBuildSetting(t, "", setting) // trust a real development Manager instead
 ```
 
-It panics outside `go test`. Tests that use the same product must not run in parallel.
+It panics outside `go test`. Tests that use the same product must not run in parallel. Its trust takes
+precedence over `zurvan_license.go` and `-ldflags` in tests. Its server doesn't record computer names.
 
 ## 5. Example: command-line app
 

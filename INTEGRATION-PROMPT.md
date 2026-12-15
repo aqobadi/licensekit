@@ -6,9 +6,11 @@ Copy the block into your coding agent in the consuming app's repository. Fill in
 Integrate LicenseKit into this Go application and verify it through the app's normal entry points.
 
 Project details
-- LicenseKit version (a release with product build values):
+- LicenseKit version (v0.5.0 or later):
 - Features to protect and their keys (leave empty if the license grants the whole app):
 - Target environments (native OS, local web app, container, or server):
+- Installations per customer (one, or several such as one per branch) and the app's own name for an
+  installation, if it has one:
 - Product policy for access to existing data when licensed work is unavailable:
 - What customers see for support (leave empty for "contact us"):
 
@@ -48,12 +50,13 @@ The app needs only the SDK and the generated zurvan_license.go. There is no bund
    iss.Server(t) for online activation, iss.Activate for file activation, iss.RenewalCode for
    renewals. Cover: not activated, online activation, request-file activation, restart, renewal,
    expiry, deactivation and activation on another computer, invalid and mistyped keys, enabled and
-   disabled features. Run the app's normal build and tests, and one build with a real build setting
-   from a development Manager if one is available.
+   disabled features. Run the app's normal build and tests. If a development Manager is available,
+   also build once with its build value via -ldflags (it overrides zurvan_license.go) and activate.
 
-Deliver working code, the License page, the build wiring, and a short integration note listing
-where access is enforced, where state is stored, which build variable must be set, and what the
-owner must provide before release. Report commands and results truthfully and list anything not
+Deliver working code, the License page, and a short integration note listing where access is
+enforced, where state is stored, where DeviceID and ComputerName come from, whether
+zurvan_license.go is committed (or that the owner must download it from the product page), any
+-ldflags or LICENSEKIT_BUILD wiring removed, and what the owner must provide before release. Report commands and results truthfully and list anything not
 verified (for example native macOS or Windows, or a real container deployment).
 ```
 

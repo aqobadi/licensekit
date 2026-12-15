@@ -12,8 +12,9 @@ Use a released version (see the [CHANGELOG](CHANGELOG.md)). From the consuming a
 go get github.com/aqobadi/licensekit@"$LICENSEKIT_VERSION"
 ```
 
-Set `LICENSEKIT_VERSION` to a release with `licensekit.SetBuild` (see the [CHANGELOG](CHANGELOG.md)). The repository is public
-and needs no token or `GOPRIVATE` setting.
+Set `LICENSEKIT_VERSION` to **v0.5.0 or later**: that release adds `licensekit.SetBuild` (used by
+`zurvan_license.go`) and computer names. The repository is public and needs no token or `GOPRIVATE`
+setting.
 
 ## 2. Add zurvan_license.go (once, committed with the app)
 
@@ -46,6 +47,12 @@ Actions, Coolify. There is no CI variable, build argument or `-ldflags` to set.
   is distrusted. Routine signing-key rotation changes nothing here.
 - The file is `package main`. Its `init` runs before `main`, so call `licensekit.Open` from `main` or
   later, not from a package initializer.
+- **Docker:** the file is source, so `COPY . .` brings it in. Don't list it in `.dockerignore`, and
+  don't pass the value as a build argument or `ENV`.
+- **Upgrading from `-ldflags`:** commit the file, then remove `-X github.com/aqobadi/licensekit.build=…`,
+  the `LICENSEKIT_BUILD` variable and any build argument from CI, Dockerfiles, Makefiles and shell
+  profiles. Leaving them in is harmless while they hold the same value, but they take precedence, so a
+  stale one would win over the file.
 
 ### Another Manager for one build
 
@@ -62,7 +69,8 @@ Licenses from your production Manager don't work in such a build, and the other 
 intended. Builds that already pass the value with `-ldflags` keep working; once the file is committed,
 you can remove that from CI, Dockerfiles and Makefiles.
 
-Automated tests need none of this: `licensekittest` gives each test its own keys and server (§6).
+Automated tests need none of this: `licensekittest` gives each test its own keys and server (§6). The
+file's `init` still runs in tests of package `main`; a `licensekittest` issuer takes precedence there.
 
 ### Checking it
 
@@ -91,11 +99,31 @@ To upgrade an existing integration, update the SDK, add `zurvan_license.go` from
 
 The default storage is per OS user and product: `licensekit/<product>` under `~/.local/share` (Linux), `~/Library/Application Support` (macOS) or `%LOCALAPPDATA%` (Windows). It holds the license, the latest renewal code, this installation's device key and the clock check. For a server, a container or a shared installation, pass `Options.StateDir` on persistent storage that the service account can write. In a container or an environment without a stable OS identity, also supply a stable, unique `Options.DeviceID` (8–256 bytes), persisted with the state directory and different for each installation. Anyone who copies that ID and the state can reuse the license; that is the trade-off of containers. For a local web app, the machine or container running the Go process is the licensed computer.
 
-**Computer name.** At online setup the app tells the Manager a name for this computer, so staff can see
-which installation holds which license. By default it is the host name. In a container the host name is
-usually a random ID, so pass a meaningful `Options.ComputerName` instead, for example the name an
-administrator gave this installation in the app's settings ("Branch 2"). The name is shown to staff only
-and checked for nothing. Set `Options.HideComputerName` to send none. Request files carry no name.
+### Several installations per customer
+
+A license key sets up **one** computer or installation at a time. A customer who runs the app five times
+(for example five Moro AI instances, each with its own term) buys five licenses and gets five keys.
+Each installation needs its own `StateDir` and, in containers, its own `DeviceID`; entering a key that
+another installation holds fails with `KeyInUse`. In the Manager, staff name each license's
+**instance** when they sell it, for example "Branch 2".
+
+**Computer name.** At online setup the app also tells the Manager a name for this computer, shown to
+staff as "Reported name" beside the instance, so a key entered on the wrong installation is easy to
+spot. By default it is the host name. In a container the host name is usually a random ID, so pass a
+meaningful `Options.ComputerName`, for example the name an administrator gave this installation in the
+app's settings:
+
+```go
+lic, err := licensekit.Open("", licensekit.Options{
+    StateDir:     "/data/license",
+    DeviceID:     cfg.InstallationID, // stable, unique, persisted
+    ComputerName: cfg.InstanceName,   // "Branch 2"
+})
+```
+
+The name is cleaned (at most 64 characters), shown to staff only and trusted for nothing. Set
+`Options.HideComputerName` to send none. Request files carry no name. Managers older than v0.5.0 don't
+accept the name, and the app then simply doesn't send it.
 
 ## 4. Add the License page
 
@@ -144,6 +172,15 @@ func TestLicensedExport(t *testing.T) {
 
 `iss.Activate(t, lic, terms)` installs a license through a request file; `iss.RenewalCode(key, expires)` makes renewal codes. To test against a real development Manager, call `licensekittest.UseBuildSetting(t, "", setting)`.
 
-Before release, check on each target OS or container: activation online, a request-file activation, access after a restart, a renewal code, deactivation and activation on another computer, and the messages for an invalid key. See [SECURITY.md](SECURITY.md) for the limits of offline enforcement.
+## 7. Before you release
+
+- `zurvan_license.go` from the production Manager is committed, and no stale `-ldflags` value overrides it
+  (§2). A release build opens without `NotConfigured`.
+- Servers and containers: `StateDir` on persistent storage, a stable and unique `DeviceID` per
+  installation, and a meaningful `ComputerName`.
+- On each target OS or container: activation online, a request-file activation, access after a restart,
+  a renewal code, deactivation and activation on another computer, and the messages for an invalid key.
+
+See [SECURITY.md](SECURITY.md) for the limits of offline enforcement and what leaves the computer.
 
 [CLI example](examples/cli) · [Web example](examples/web) · [SDK API reference](API.md) · [Copy-paste coding-agent prompt](INTEGRATION-PROMPT.md)
