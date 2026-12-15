@@ -6,7 +6,7 @@ func crc16(data []byte) uint16 {
 	var c uint16
 	for _, b := range data {
 		c ^= uint16(b) << 8
-		for i := 0; i < 8; i++ {
+		for range 8 {
 			if c&0x8000 != 0 {
 				c = c<<1 ^ 0x1021
 			} else {

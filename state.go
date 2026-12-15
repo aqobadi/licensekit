@@ -68,7 +68,7 @@ func writeAtomic(path string, data []byte) error {
 		return err
 	}
 	var err2 error
-	for i := 0; i < 10; i++ { // Windows refuses to replace a file another process has open
+	for range 10 { // Windows refuses to replace a file another process has open
 		if err2 = os.Rename(tmp, path); err2 == nil || runtime.GOOS != "windows" {
 			break
 		}

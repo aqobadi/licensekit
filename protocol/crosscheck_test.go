@@ -24,7 +24,7 @@ func TestIndependentCrossCheck(t *testing.T) {
 	var in strings.Builder
 	enc := json.NewEncoder(&in)
 	features := []string{"export", "sync", "reports", "api", "a", "z9_-"}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		root, _ := GenerateKey()
 		signing, _ := GenerateKey()
 		device, _ := GenerateKey()

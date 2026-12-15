@@ -26,8 +26,7 @@ func (c *clock) add(d time.Duration) { c.t = c.t.Add(d) }
 func day(s string) time.Time         { t, _ := time.Parse("2006-01-02", s); return t }
 func newClock() *clock               { return &clock{t: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)} }
 func kind(err error) licensekit.Kind {
-	var e *licensekit.Error
-	if errors.As(err, &e) {
+	if e, ok := errors.AsType[*licensekit.Error](err); ok {
 		return e.Kind
 	}
 	return 0
@@ -350,16 +349,14 @@ func TestConcurrencyAndOtherProcesses(t *testing.T) {
 	}
 	code, _ := h.iss.RenewalCode(key, day("2028-01-01"))
 	var wg sync.WaitGroup
-	for i := 0; i < 16; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 16 {
+		wg.Go(func() {
 			if err := a.Apply(code); err != nil && kind(err) != licensekit.AlreadyApplied {
 				t.Error(err)
 			}
 			a.Status()
 			b.Has("export")
-		}()
+		})
 	}
 	wg.Wait()
 	if s := b.Status(); s.Expires != day("2028-01-01") {

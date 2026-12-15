@@ -91,13 +91,12 @@ func Unarmor(text, label string) ([]byte, error) {
 		return nil, &Error{Kind: TooLong}
 	}
 	begin, end := "-----BEGIN "+label+"-----", "-----END "+label+"-----"
-	i := strings.Index(text, begin)
-	if i < 0 {
+	_, rest, ok := strings.Cut(text, begin)
+	if !ok {
 		return nil, malformed()
 	}
-	rest := text[i+len(begin):]
-	j := strings.Index(rest, end)
-	if j < 0 {
+	armored, _, ok := strings.Cut(rest, end)
+	if !ok {
 		return nil, malformed()
 	}
 	body := strings.Map(func(r rune) rune {
@@ -105,7 +104,7 @@ func Unarmor(text, label string) ([]byte, error) {
 			return -1
 		}
 		return r
-	}, rest[:j])
+	}, armored)
 	data, err := base64.StdEncoding.DecodeString(body)
 	if err != nil {
 		return nil, malformed()

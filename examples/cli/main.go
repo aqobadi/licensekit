@@ -68,8 +68,7 @@ func main() {
 
 // fail prints the customer-safe message and exits.
 func fail(err error) {
-	var le *licensekit.Error
-	if errors.As(err, &le) {
+	if le, ok := errors.AsType[*licensekit.Error](err); ok {
 		fmt.Fprintln(os.Stderr, le.Message)
 	} else {
 		fmt.Fprintln(os.Stderr, err)

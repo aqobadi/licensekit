@@ -89,8 +89,7 @@ func vectors(t testing.TB) map[string][]byte {
 func vecLicenseBytes(t testing.TB) []byte { t.Helper(); return vectors(t)["license"] }
 
 func kindOf(err error) Kind {
-	var e *Error
-	if errors.As(err, &e) {
+	if e, ok := errors.AsType[*Error](err); ok {
 		return e.Kind
 	}
 	return 0

@@ -32,7 +32,7 @@ func init() {
 	for i := range value {
 		value[i] = -1
 	}
-	for i := 0; i < len(Alphabet); i++ {
+	for i := range len(Alphabet) {
 		value[Alphabet[i]] = int8(i)
 	}
 }

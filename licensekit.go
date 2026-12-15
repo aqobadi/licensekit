@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -445,12 +446,7 @@ func (l *License) Has(entitlement string) bool {
 	if l.status().State != Active {
 		return false
 	}
-	for _, e := range l.lic.Entitlements {
-		if e == entitlement {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(l.lic.Entitlements, entitlement)
 }
 
 // RequestFile returns a suggested file name and the contents of a license

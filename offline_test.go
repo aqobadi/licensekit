@@ -19,7 +19,7 @@ func TestNoNetworkDependencies(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", goos, err)
 		}
-		for _, pkg := range strings.Fields(string(out)) {
+		for pkg := range strings.FieldsSeq(string(out)) {
 			if pkg == "net" || strings.HasPrefix(pkg, "net/") || pkg == "crypto/tls" {
 				t.Errorf("%s: SDK depends on %s", goos, pkg)
 			}

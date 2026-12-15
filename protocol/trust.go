@@ -32,7 +32,7 @@ func RootHash(pub PublicKey) [32]byte {
 // "r<N>:" roots of protocol v2 are refused.
 func ParseTrust(s string) (*Trust, error) {
 	t := &Trust{Roots: map[uint8][32]byte{}, Distrusted: map[uint16]bool{}}
-	for _, item := range strings.Split(strings.TrimSpace(s), ",") {
+	for item := range strings.SplitSeq(strings.TrimSpace(s), ",") {
 		item = strings.TrimSpace(item)
 		switch {
 		case item == "":

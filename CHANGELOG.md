@@ -9,6 +9,8 @@ LicenseKit follows semantic versioning; install a release with
   upgrading from `-ldflags`, several installations per customer with `ComputerName`, and a release
   checklist; SECURITY.md lists exactly what leaves the computer; API.md documents `SetBuild`; the
   coding-agent prompt asks about installations and no longer wires `-ldflags`.
+- Internal: code and the CLI example modernized with `go fix` (`errors.AsType`, `slices.Contains`,
+  range-over-int loops, `strings.Cut`). No API or behavior change; the spec vectors are unchanged.
 
 ## v0.5.0 — 2026-12-13
 
