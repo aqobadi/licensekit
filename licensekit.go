@@ -302,8 +302,10 @@ func (l *License) clock() (int64, bool) {
 	return now, true
 }
 
-// installLicense verifies and saves a license from the server. A check-in's
-// license replaces the saved one only when it ends no earlier.
+// installLicense verifies and saves a license from the server and records
+// the answer as a check-in, under one lock, so the background check-in never
+// sees a fresh license without its check-in. A check-in's license replaces
+// the saved one only when it ends no earlier.
 func (l *License) installLicense(data []byte, checkIn bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -318,7 +320,8 @@ func (l *License) installLicense(data []byte, checkIn bool) error {
 	}
 	l.reload()
 	if checkIn && l.lic != nil && l.lic.ID == lic.ID && endsBefore(lic.ExpiryDay, l.lic.ExpiryDay) {
-		return nil // never shorten a license
+		l.noteCheckIn(resultOK) // never shorten a license
+		return nil
 	}
 	if today, _ := protocol.Today(now); !protocol.Valid(lic.ExpiryDay, today) {
 		return newError(LicenseExpired, nil)
@@ -328,6 +331,7 @@ func (l *License) installLicense(data []byte, checkIn bool) error {
 		return newError(StorageFailed, err)
 	}
 	l.licText, l.lic, l.licErr = text, lic, nil
+	l.noteCheckIn(resultOK)
 	return nil
 }
 

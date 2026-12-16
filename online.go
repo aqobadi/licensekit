@@ -81,11 +81,7 @@ func (l *License) setup(ctx context.Context, licenseKey string, move bool) error
 	if err := l.post(ctx, protocol.PathSetup, in, &out); err != nil {
 		return err
 	}
-	if err := l.installLicense(out.License, false); err != nil {
-		return err
-	}
-	l.recordCheckIn(resultOK)
-	return nil
+	return l.installLicense(out.License, false)
 }
 
 // CheckIn asks the activation server for this computer's current license
@@ -129,13 +125,12 @@ func (l *License) CheckIn(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := l.installLicense(out.License, true); err != nil {
-		if e, ok := errors.AsType[*Error](err); !ok || e.Kind != LicenseExpired {
-			return err
-		}
+	err = l.installLicense(out.License, true)
+	if e, ok := errors.AsType[*Error](err); ok && e.Kind == LicenseExpired {
+		l.recordCheckIn(resultOK) // the server answered: the license has ended
+		return nil
 	}
-	l.recordCheckIn(resultOK)
-	return nil
+	return err
 }
 
 // Close stops the background check-in. The License stays usable.
@@ -225,6 +220,12 @@ func (l *License) recordCheckIn(result string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.reload()
+	l.noteCheckIn(result)
+}
+
+// noteCheckIn saves the outcome of a check-in for the loaded license.
+// Callers hold l.mu.
+func (l *License) noteCheckIn(result string) {
 	if l.lic == nil {
 		return
 	}

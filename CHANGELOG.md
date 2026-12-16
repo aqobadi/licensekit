@@ -5,6 +5,9 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+- Activation saves the license and its check-in in one step, so the background check-in never runs a
+  second time right after an activation (it showed as a flaky `TestBackgroundCheckIn` in CI).
+
 ## v0.7.0 — 2026-12-15
 
 **Breaking: licensing v5, rebuilt for simplicity** (needs Zurvan App Manager v0.7.0; customers activate

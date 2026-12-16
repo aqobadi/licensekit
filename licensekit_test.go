@@ -436,7 +436,13 @@ func TestBackgroundCheckIn(t *testing.T) {
 	iss := licensekittest.New(t, product)
 	c := iss.Config(t)
 	key := iss.NewKey(licensekittest.Terms{Expires: time.Now().AddDate(1, 0, 0)})
-	if err := iss.Open(t, c).Activate(t.Context(), key); err != nil {
+	// Activate without a background check-in of its own, so only the
+	// instances below can check in.
+	first, err := licensekit.OpenAt(c, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Activate(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
 	iss.Renew(key, time.Now().AddDate(2, 0, 0))
