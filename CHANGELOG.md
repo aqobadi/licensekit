@@ -5,6 +5,8 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+## v0.7.0 — 2026-12-15
+
 **Breaking: licensing v5, rebuilt for simplicity** (needs Zurvan App Manager v0.7.0; customers activate
 once more). See INTEGRATION.md §7 to upgrade.
 
