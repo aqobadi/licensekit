@@ -11,7 +11,10 @@ const (
 	PathChallenge = "/api/v1/challenge"
 	PathSetup     = "/api/v1/setup"
 	PathRelease   = "/api/v1/deactivate"
-	MaxAPIBody    = 32 << 10
+	PathCheckIn   = "/api/v1/checkin"
+	// MaxAPIBody bounds request bodies; responses carry a license of
+	// about 3.5 KB.
+	MaxAPIBody = 16 << 10
 )
 
 // ChallengeResponse carries a single-use nonce. When Work is above zero the
@@ -19,9 +22,6 @@ const (
 type ChallengeResponse struct {
 	Nonce []byte `json:"nonce"`
 	Work  int    `json:"work"`
-	// ComputerName reports that the server accepts SetupRequest.ComputerName.
-	// Older servers omit it and refuse requests with unknown fields.
-	ComputerName bool `json:"computer_name,omitempty"`
 }
 
 // SetupRequest asks for a license. Request is a signed Request whose Nonce
@@ -32,8 +32,11 @@ type SetupRequest struct {
 	Counter    uint64 `json:"counter"`
 	// ComputerName is the name the computer reports for staff: its host name
 	// or a name the app chose. It is not signed and proves nothing; servers
-	// only show it. Clients send it only when the challenge allows it.
+	// only show it.
 	ComputerName string `json:"computer_name,omitempty"`
+	// Move asks the server to move the license here from the computer it is
+	// set up on (spec §10.1). Without it such a setup returns ErrInUse.
+	Move bool `json:"move,omitempty"`
 }
 
 // MaxComputerName is the longest computer name, in characters.
@@ -70,6 +73,18 @@ type SetupResponse struct {
 	License []byte `json:"license"`
 }
 
+// CheckInRequest asks for this computer's current license. CheckIn is a
+// signed check-in whose Nonce is the challenge nonce.
+type CheckInRequest struct {
+	CheckIn []byte `json:"checkin"`
+	Counter uint64 `json:"counter"`
+}
+
+// CheckInResponse carries the license as the Manager would issue it now.
+type CheckInResponse struct {
+	License []byte `json:"license"`
+}
+
 // ReleaseRequest frees a seat. Release is a signed Release whose Nonce is
 // the challenge nonce.
 type ReleaseRequest struct {
@@ -93,10 +108,11 @@ type APIError struct {
 const (
 	ErrInvalidKey     = "invalid_key"
 	ErrInUse          = "in_use"           // the key is set up on another computer
-	ErrMovesExhausted = "moves_exhausted"  // too many computers in 12 months
+	ErrMovesExhausted = "moves_exhausted"  // too many computers or moves in 12 months
+	ErrMoved          = "moved"            // check-in: the license now belongs to another computer
 	ErrExpired        = "license_expired"  // renew first
 	ErrCanceled       = "license_canceled" // the vendor canceled the license
-	ErrNotSetUp       = "not_set_up"       // deactivate: this computer holds no seat
+	ErrNotSetUp       = "not_set_up"       // deactivate or check-in: this computer holds no seat
 	ErrChallenge      = "bad_challenge"    // unknown, used or expired nonce, or too little work
 	ErrRateLimited    = "rate_limited"
 	ErrUnavailable    = "unavailable" // the Manager cannot sign right now

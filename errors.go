@@ -28,11 +28,11 @@ const (
 	StorageFailed
 	NeedsOnline // a license key was entered where only offline input is possible
 
-	// Online activation (package licensekit/online).
+	// Online activation, moves and deactivation.
 	Offline          // the activation server could not be reached
 	KeyNotValid      // the license key is unknown or for another app
-	KeyInUse         // the key is set up on another computer
-	MovesExhausted   // the key moved computers too often
+	KeyInUse         // the key is set up on another computer; MoveHere can move it
+	MovesExhausted   // the license moved too recently or too often
 	LicenseExpired   // renew before setting up
 	LicenseCanceled  // the vendor canceled the license
 	NotDeactivatable // this computer holds no license it can give back
@@ -58,7 +58,7 @@ func (k Kind) String() string {
 	return "Unknown"
 }
 
-// Error is returned by Open, Apply, RequestFile and the online calls.
+// Error is returned by Open, Enter, Apply, RequestFile and the online calls.
 // Message is safe to show to customers; Group is the 1-based group of a bad
 // character or typo (0 if unknown).
 type Error struct {
@@ -77,8 +77,8 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.err }
 
-// NewError returns an *Error with the default message for k. The SDK's
-// network packages use it; applications rarely need to.
+// NewError returns an *Error with the default message for k. Applications
+// rarely need it.
 func NewError(k Kind, cause error) *Error { return &Error{Kind: k, Message: messages[k], err: cause} }
 
 func newError(k Kind) *Error { return NewError(k, nil) }

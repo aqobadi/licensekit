@@ -1,9 +1,13 @@
 package licensekit
 
 import (
+	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/aqobadi/licensekit/protocol"
 )
 
 func TestParsers(t *testing.T) {
@@ -37,48 +41,42 @@ func TestNativeIdentity(t *testing.T) {
 	}
 }
 
-func TestOpenWithoutBuildTrust(t *testing.T) {
+func TestOpenWithoutPublisherKeys(t *testing.T) {
 	_, err := Open("unconfigured-app", Options{DeviceID: "device-0001", StateDir: t.TempDir()})
 	var e *Error
-	if !errors.As(err, &e) || e.Kind != NotConfigured || e.Message == "" {
+	if !errors.As(err, &e) || e.Kind != NotConfigured || e.Message == "" || !strings.Contains(err.Error(), "publisher.go") {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := Open("Bad Name", Options{}); !errors.As(err, &e) || e.Kind != BadProduct {
-		t.Fatalf("got %v", err)
+	for _, bad := range []string{"", "Bad Name", "ab"} {
+		if _, err := Open(bad, Options{}); !errors.As(err, &e) || e.Kind != BadProduct {
+			t.Fatalf("%q: got %v", bad, err)
+		}
 	}
 }
 
-func TestProductFromBuild(t *testing.T) {
-	const roots = "h1:6f35550ae5964d0ac1466a957f524e7de3d7fc86bfa3a8c1e132d6c7b5ced893"
-	previous := build
-	t.Cleanup(func() { build = previous })
+// The publisher keys compiled into the package (or set with -ldflags) are
+// the only trust outside licensekittest.
+func TestCompiledPublisherKeys(t *testing.T) {
+	previous, parsed := publisher, compiledTrust
+	t.Cleanup(func() { publisher, compiledTrust = previous, parsed })
+	reparse := func(v string) {
+		publisher = v
+		compiledTrust = sync.OnceValues(func() (*protocol.Trust, error) { return parseCompiled() })
+	}
 	opts := Options{DeviceID: "device-0001", StateDir: t.TempDir()}
-	// A build setting from a Manager before quantum-safe keys is refused.
-	build = "r1:951a9e4c7e3defb28c5ee9033f60866b8ab55e7a7656917b626db610551e2ff5,product=example-app"
-	if _, err := Open("", opts); err == nil || !strings.Contains(err.Error(), "older Manager") {
-		t.Fatalf("old build setting: %v", err)
-	}
-	build = roots
-	legacy, err := Open("example-app", opts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A v3 build setting is refused.
+	reparse("h1:6f35550ae5964d0ac1466a957f524e7de3d7fc86bfa3a8c1e132d6c7b5ced893,product=example-app")
 	var e *Error
-	if _, err := Open("", opts); !errors.As(err, &e) || e.Kind != NotConfigured {
-		t.Fatalf("missing build product: %v", err)
+	if _, err := Open("example-app", opts); !errors.As(err, &e) || e.Kind != NotConfigured {
+		t.Fatalf("v3 build setting: %v", err)
 	}
-	build = roots + ",product=example-app"
-	current, err := Open("", opts)
+	k, _ := protocol.GenerateKey()
+	reparse(" k3:" + hex.EncodeToString(k.Public()) + " ")
+	l, err := Open("example-app", opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if current.productID != legacy.productID || current.fp != legacy.fp || current.dir != legacy.dir {
-		t.Fatal("build product changed the installation identity")
-	}
-	if _, err := Open("example-app", opts); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open("other-app", opts); !errors.As(err, &e) || e.Kind != NotConfigured {
-		t.Fatalf("mismatched build product: %v", err)
+	if len(l.trust.Keys) != 1 || !l.trust.Keys[3].Equal(k.Public()) {
+		t.Fatalf("trusted %v", l.trust.Numbers())
 	}
 }

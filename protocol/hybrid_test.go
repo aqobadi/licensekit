@@ -90,50 +90,13 @@ func TestHybridKeys(t *testing.T) {
 	}
 }
 
-// A root signature counts only when the root key it carries hashes to the
-// build setting's entry for that number (design P5, SR-3).
-func TestCertRootMustMatchBuildSetting(t *testing.T) {
-	pid, fp := vecIDs(t)
-	tr := vecTrustT(t)
-	rogue := testKey("rogue root")
-	sign := func(c *Cert) []byte {
-		b, err := vecLicenseT(t).Sign(c, vecSigning)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	// Signed by a valid hybrid root that the build does not trust, under number 1.
-	c := &Cert{KeyNumber: 1, PublicKey: vecSigning.Public(), CreatedDay: 2520}
-	c.Sign(1, rogue)
-	if _, err := Verify(tr, sign(c), pid, fp); kindOf(err) != Untrusted {
-		t.Errorf("rogue root: %v", err)
-	}
-	// Carries the trusted root's public key, but the rogue root signed it.
-	c = &Cert{KeyNumber: 1, PublicKey: vecSigning.Public(), CreatedDay: 2520}
-	c.Sign(1, rogue)
-	c.Sigs[0].PublicKey = vecRoot.Public()
-	if _, err := Verify(tr, sign(c), pid, fp); kindOf(err) != Untrusted {
-		t.Errorf("trusted key with rogue signature: %v", err)
-	}
-	// One trusted and one untrusted root: trusted.
-	c = vecCertT()
-	c.Sign(2, rogue)
-	if _, err := Verify(tr, sign(c), pid, fp); err != nil {
-		t.Errorf("one trusted root of two: %v", err)
-	}
-}
-
-// Formats of protocol v2 (Ed25519 only) are refused (design P4, P6, SR-2).
+// Formats of protocols v2 and v3 are refused (design Q §4).
 func TestOldFormatsRejected(t *testing.T) {
 	pid, fp := vecIDs(t)
-	for _, format := range []byte{0x31, 0x41, 0x51, 0x52, 0x53} {
+	for _, format := range []byte{0x31, 0x32, 0x41, 0x42, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56} {
 		data := append([]byte{format}, make([]byte, 400)...)
-		if _, err := Verify(vecTrustT(t), data, pid, fp); format == 0x31 && kindOf(err) != UnsupportedFormat {
+		if _, err := Verify(vecTrustT(t), data, pid, fp); kindOf(err) != UnsupportedFormat {
 			t.Errorf("license %#x: %v", format, err)
-		}
-		if _, err := ParseCert(data); kindOf(err) != UnsupportedFormat {
-			t.Errorf("cert %#x: %v", format, err)
 		}
 		if _, err := ParseRequest(data); kindOf(err) != UnsupportedFormat {
 			t.Errorf("request %#x: %v", format, err)
@@ -141,53 +104,53 @@ func TestOldFormatsRejected(t *testing.T) {
 		if _, err := ParseRelease(data); kindOf(err) != UnsupportedFormat {
 			t.Errorf("release %#x: %v", format, err)
 		}
-		if err := (&Release{}).CheckReceipt(vecTrustT(t), data); kindOf(err) != UnsupportedFormat {
+		if _, err := ParseCheckIn(data); kindOf(err) != UnsupportedFormat {
+			t.Errorf("check-in %#x: %v", format, err)
+		}
+		if err := (&SeatMessage{Format: FormatRelease}).CheckReceipt(vecTrustT(t), data); kindOf(err) != UnsupportedFormat {
 			t.Errorf("receipt %#x: %v", format, err)
 		}
 	}
-	_, err := ParseTrust("r1:951a9e4c7e3defb28c5ee9033f60866b8ab55e7a7656917b626db610551e2ff5,product=example-app")
-	if err == nil || !strings.Contains(err.Error(), "older Manager") {
-		t.Fatalf("old build setting: %v", err)
+	for _, old := range []string{"h1:6f35550ae5964d0ac1466a957f524e7de3d7fc86bfa3a8c1e132d6c7b5ced893,product=example-app",
+		"r1:951a9e4c7e3defb28c5ee9033f60866b8ab55e7a7656917b626db610551e2ff5"} {
+		if _, err := ParseTrust(old); err == nil {
+			t.Fatalf("old build setting accepted: %s", old)
+		}
 	}
 }
 
-// The largest valid license fits every limit it passes through (SR-6).
+// The largest valid license fits every limit it passes through.
 func TestLargestLicenseFitsLimits(t *testing.T) {
 	pid, fp := vecIDs(t)
-	c := &Cert{KeyNumber: 65535, PublicKey: vecSigning.Public(), CreatedDay: 65535}
-	trust := &Trust{Roots: map[uint8][32]byte{}, Distrusted: map[uint16]bool{}}
-	for n := uint8(1); n <= MaxRoots; n++ {
-		root := testKey("max root " + string(rune('0'+n)))
-		if err := c.Sign(n, root); err != nil {
-			t.Fatal(err)
-		}
-		trust.Roots[n] = RootHash(root.Public())
-	}
 	l := vecLicenseT(t)
 	l.Entitlements = nil
 	for i := range MaxEntitlements {
 		l.Entitlements = append(l.Entitlements, string(rune('a'+i))+strings.Repeat("x", 31))
 	}
-	b, err := l.Sign(c, vecSigning)
+	b, err := l.Sign(255, vecKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	armored := Armor(LabelLicense, []string{"Example App license for a customer with a long name"}, b)
-	if len(armored) > MaxInputBytes || len(c.Marshal()) > 0xffff {
-		t.Fatalf("largest license is %d bytes armored (limit %d), cert %d", len(armored), MaxInputBytes, len(c.Marshal()))
+	if len(armored) > 8<<10 {
+		t.Fatalf("largest license is %d bytes armored", len(armored))
 	}
 	data, err := Unarmor(string(armored), LabelLicense)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Verify(trust, data, pid, fp); err != nil {
+	if _, err := Verify(&Trust{Keys: map[uint8]PublicKey{255: vecKey1.Public()}}, data, pid, fp); err != nil {
 		t.Fatal(err)
 	}
-	// A setup request with Base64 and JSON overhead fits the API body limit.
-	q := &Request{ProductID: pid, Fingerprint: fp, Source: SourceOS, DeviceKey: vecDevice.Public()}
+	// A setup request with Base64 and JSON overhead fits the API body limit,
+	// and a license response fits what clients read.
+	q := &Request{ProductID: pid, Fingerprint: fp, Source: SourceOS, DeviceKey: vecDevicePub()}
 	qb, _ := q.Sign(vecDevice)
-	if json := 4*(len(qb)+2)/3 + 200; json > MaxAPIBody {
+	if json := 4*(len(qb)+2)/3 + 300; json > MaxAPIBody {
 		t.Fatalf("setup request needs about %d bytes, limit %d", json, MaxAPIBody)
+	}
+	if json := 4*(len(b)+2)/3 + 100; json > MaxAPIBody {
+		t.Fatalf("license response needs about %d bytes, limit %d", json, MaxAPIBody)
 	}
 }
 

@@ -1,10 +1,9 @@
-# LicenseKit protocol v3 (normative)
+# LicenseKit protocol v4 (normative)
 
-This document is the normative specification of the Zurvan licensing protocol v3: protocol v2
-with every Ed25519 key and signature replaced by a quantum-safe hybrid of Ed25519 and ML-DSA-65
-(§1.1). Two
-implementations exist: `protocol` (Go) and `spec/verify.py` (Python, written from this
-document only). Both reproduce §13.
+This document is the normative specification of the Zurvan licensing protocol v4. Every object the
+publisher signs carries a quantum-safe hybrid signature of Ed25519 and ML-DSA-65 (§1.1); apps trust the
+publisher's public keys compiled into LicenseKit (§2). Two implementations exist: `protocol` (Go) and
+`spec/verify.py` (Python, written from this document only). Both reproduce §13.
 
 All integers are unsigned and big-endian. `‖` is concatenation. `SHA-256` is FIPS 180-4; Ed25519
 is RFC 8032 (pure Ed25519, cofactorless verification, `S < L`, canonical `R`; Go's
@@ -15,24 +14,23 @@ Go's `crypto/mldsa` meets this. Day numbers count UTC days since 2020-01-01 (`da
 
 | Object | Made by | Secret? | Travels |
 |---|---|---|---|
-| Root key (hybrid, §1.1), number 1–255 | Manager, once; replaced only on loss | **Yes**: offline recovery files only | Hash in the build setting (§2); public half inside certificates (§6.1) |
-| Signing key (hybrid, §1.1), number 1–65535 | Manager; replaceable any time | **Yes**: on the Manager, age-encrypted | Public half inside its certificate (§6.1) |
+| Publisher key (hybrid, §1.1), number 1–255 | Manager, on an admin action | **Yes**: the active key age-encrypted on the Manager; the backup key only in an offline recovery file | Public half compiled into LicenseKit (§2) |
 | Manager secret (32 bytes) | Manager, once | **Yes** | Never. License keys and chain seeds are derived from it (not normative) |
-| Build setting | Manager | No | Compiled into each app build |
+| Device key (Ed25519) | App, on first use | **Yes**, on the device | Public half in requests and licenses (§8) |
 | License key (§5.1) | Manager | Yes, to its owner | To the customer; typed once |
-| License (§6.2) | Manager | No | Online setup response or `.license` file |
+| License (§6) | Manager | No | Setup and check-in responses, or a `.license` file |
 | Renewal code (§5.2) | Manager | No (useless elsewhere) | To the customer; typed |
-| Request (§8.1), release (§8.2), receipt (§8.3) | App / Manager | No | Activation API or request file |
+| Request (§8.1), check-in (§8.2), release (§8.3), receipt (§8.4) | App / Manager | No | Activation API or request file |
 
-**Trust rule.** An app trusts exactly the roots in its build setting. No runtime input (environment,
-file, network, UI) can add, remove or replace a root or a distrust entry. Replacing them means
-building the app again, which is binary modification for an attacker and out of scope.
+**Trust rule.** An app trusts exactly the publisher keys compiled into it. No runtime input (environment,
+file, network, UI) can add, remove or replace a key. Replacing them means building the app again, which
+is binary modification for an attacker and out of scope.
 
 ### 1.1 Hybrid keys and signatures
 
-Every key is a pair of an Ed25519 key and an ML-DSA-65 key, and every signature is made with both. A
-signature is valid only when **both** halves verify, so forging one needs both a quantum computer
-(against Ed25519) and a break of ML-DSA.
+Every publisher key is a pair of an Ed25519 key and an ML-DSA-65 key, and every publisher signature is made
+with both. A signature is valid only when **both** halves verify, so forging one needs both a quantum
+computer (against Ed25519) and a break of ML-DSA.
 
 ```text
 public key  = ed25519_public(32) ‖ mldsa65_public(1952)                        1984 bytes
@@ -47,27 +45,30 @@ verify. Signers use FIPS 204 hedged (randomized) signing; the §13 vectors use d
 they can be reproduced. A build whose cryptography has no ML-DSA (Go's frozen FIPS 140-3 module v1.0.0)
 cannot verify anything and refuses to start.
 
-## 2. Build setting (trust)
+Device keys are plain Ed25519 (32-byte public key, 64-byte signature). A device signature only proves
+that a message comes from that installation at that moment, so a later forgery gains nothing.
 
-A comma-separated list, whitespace around items ignored:
+## 2. Trust
 
-| Item | Meaning |
-|---|---|
-| `h<N>:<64 lowercase hex>` | Root `N` (1–255) whose public key has this `root_hash = SHA-256("ZURVAN/ROOT/2\0" ‖ public key)`. 1 to 4 roots, numbers unique. |
-| `-s<N>` | Signing key `N` (1–65535) is distrusted. |
-| `url=<address>` | Default activation API address: `https://host[:port][/path]`, or `http://` only for `localhost`, `127.0.0.1` or `[::1]`. No query, fragment, user info, spaces or commas. |
-| `product=<slug>` | Optional product slug (§3), at most once. The app uses it to derive the expected product ID. |
+An app build trusts a set of 1 to 16 publisher keys, each with its number. LicenseKit compiles the
+publisher's keys in (`publisher.go`, generated by the Manager): the active key, the offline backup key and
+retired keys whose licenses are still in use. A key that may have been stolen is left out.
 
-Any other item is an error. The `r<N>:` roots of protocol v2 (Ed25519 public keys) are an error
-that says the build setting is from an older Manager. The canonical form lists roots by number, then distrust entries by
-number, then `url=` and `product=` when present.
+The text form, used by `publisher.go` and by development builds
+(`-ldflags "-X github.com/aqobadi/licensekit.publisher=<value>"`, which replaces the compiled keys), is a
+comma-separated list of `k<N>:<lowercase hex of the 1984-byte public key>`, numbers 1–255 and unique,
+whitespace around items ignored. The canonical form lists keys by number. Anything else is an error.
 
-Go apps compile it in: `licensekit.SetBuild("<setting>")` in a package initializer (the generated
-`zurvan_license.go`), or `-ldflags "-X github.com/aqobadi/licensekit.build=<setting>"`, which takes precedence.
-With a product in the build setting, apps can pass an empty slug to `Open`. An explicit slug
-must agree with the build setting. App builds with older settings still require an explicit slug.
-The activation address may be overridden at run time (option or `LICENSEKIT_SERVER_URL`); that is
-safe because every result is verified against the roots.
+```text
+key fingerprint = hex(SHA-256("ZURVAN/PUBLISHER-KEY/4\0" ‖ public key)[0..8))
+```
+
+names a key for people (Settings, `publisher.go` comments).
+
+The activation address is not part of the trust: apps pass it (`Options.ServerURL`, or
+`LICENSEKIT_SERVER_URL` at run time). It is `https://host[:port][/path]`, or `http://` only for
+`localhost`, `127.0.0.1` or `[::1]`, with no query, fragment, user info, spaces or commas. Changing it is
+safe: every result is verified against the trusted keys.
 
 ## 3. Product and device
 
@@ -146,34 +147,18 @@ Request files carry only `key_hash`.
 | 3 | 10 | `value` = `x_step` of the license's chain (§7) |
 | 13 | 2 | CRC |
 
-## 6. Certificates and licenses
+## 6. Licenses
 
-### 6.1 Certificate (format `0x42`)
-
-| Field | Size |
-|---|---|
-| format `0x42` | 1 |
-| `key_number` (1–65535) | 2 |
-| `public_key` (hybrid) | 1984 |
-| `created_day` | 2 |
-| `count` (1–4) | 1 |
-| `count` × (`root` (1–255, unique) ‖ `root_public_key` ‖ `signature`) | 1 + 1984 + 3373 each |
-
-Each root signs `"ZURVAN/CERT/2\0" ‖ bytes[0..1989)` (format through `created_day`).
-A certificate is **trusted** when `key_number` is not distrusted and at least one entry has a `root`
-number in the build setting, a `root_public_key` whose `root_hash` (§2) equals that entry, and a
-signature that verifies (§1.1) with that key. Certificates do not expire. With two roots a
-certificate is 12,706 bytes; with four, 23,422.
-
-### 6.2 License (format `0x32`)
+### 6.1 License (format `0x33`)
 
 | Field | Size |
 |---|---|
-| format `0x32` | 1 |
+| format `0x33` | 1 |
+| `key` (1–255): the publisher key that signed it | 1 |
 | `product_id` | 16 |
 | `fingerprint` | 15 |
 | `source` | 1 |
-| `device_key` (hybrid public key of the installation, §8) | 1984 |
+| `device_key` (Ed25519 public key of the installation, §8) | 32 |
 | `license_id` (1 – 16,777,215) | 3 |
 | `issued_day` | 2 |
 | `expiry_day` (0 = perpetual) | 2 |
@@ -183,30 +168,28 @@ certificate is 12,706 bytes; with four, 23,422.
 | `n` (0–16) | 1 |
 | `n` × (`len` (1–32) ‖ entitlement key `^[a-z][a-z0-9_-]{0,31}$`), strictly ascending | |
 | `signature` (§1.1) | 3373 |
-| `cert_len` | 2 |
-| certificate (§6.1) | `cert_len` |
 
-`signature` (3373 bytes) is the certificate's key signing `"ZURVAN/LICENSE/3\0" ‖ ` every byte before it.
-A license with two roots and no entitlements is 18,120 bytes (about 24.6 KB as a §9 file); the largest
-(four roots, 16 entitlements of 32 characters) is 29,364 bytes (about 40 KB as a file).
-Constraints: `expiry_day = 0` exactly when `chain_length = 0`; `chain_base + chain_length ≤ 65535`;
-a dated license has `expiry_day ≥ chain_base`. Trailing bytes are malformed.
+`signature` is publisher key `key` signing `"ZURVAN/LICENSE/4\0" ‖ ` every byte before it. A license with
+no entitlements is 3,461 bytes (about 4.7 KB as a §9 file); the largest (16 entitlements of 32 characters)
+is 3,989 bytes. Constraints: `key ≠ 0`; `license_id ≠ 0`; `source` is `0x01` or `0x02`;
+`expiry_day = 0` exactly when `chain_length = 0`; `chain_base + chain_length ≤ 65535`; a dated license
+has `expiry_day ≥ chain_base`. Trailing bytes are malformed.
 
-### 6.3 Verification (device)
+### 6.2 Verification (device)
 
-In order, first failure wins: decode (`Malformed`/`UnsupportedFormat`); the license signature
-verifies with the attached certificate's key (`BadSignature`); the certificate is trusted (§6.1,
-`Untrusted`); `product_id` equals the app's (`WrongProduct`); `fingerprint` equals this computer's
-(`WrongDevice`). Then validity in time (§11).
+In order, first failure wins: decode (`Malformed`/`UnsupportedFormat`); `key` is trusted (§2,
+`Untrusted`); the signature verifies with that key (`BadSignature`); `product_id` equals the app's
+(`WrongProduct`); `fingerprint` equals this computer's (`WrongDevice`). Then validity in time (§11).
 
 The **effective expiry** with an applied renewal step `k` (0 if none) is `0` for perpetual licenses,
 else `max(expiry_day, chain_base + k)`.
 
-### 6.4 Signing (Manager)
+### 6.3 Signing (Manager)
 
-The Manager signs with its active signing key and **self-verifies** every license with §6.3 against
-its current build setting before it leaves. `issued_day` is the Manager's current day. A new seat
-starts a chain with `chain_base = issued_day` and `chain_length = min(18262, 65535 − chain_base)`.
+The Manager signs with its active publisher key and **self-verifies** every license with §6.2 against
+its own trusted keys before it leaves. `issued_day` is the Manager's current day. A new seat
+starts a chain with `chain_base = issued_day` and `chain_length = min(18262, 65535 − chain_base)`. A check-in
+(§8.2) returns a license for the same seat, so it keeps the seat's chain and lock.
 
 ## 7. Renewal chain
 
@@ -233,27 +216,31 @@ computer, license and step number.
 
 ## 8. Messages between apps and the Manager
 
-Each installation has a hybrid (§1.1) **device key**, created on first use and kept in its state directory.
+Each installation has an Ed25519 **device key**, created on first use and kept in its state directory.
+Every message below except the receipt is followed by the device key's 64-byte Ed25519 signature over
+its domain tag and the message bytes.
 
-### 8.1 Request (format `0x54`)
+### 8.1 Request (format `0x57`)
 
-`0x54 ‖ product_id(16) ‖ fingerprint(15) ‖ source(1) ‖ device_key(1984) ‖ key_hash(32) ‖ nonce(32) ‖ created(8)`
-followed by the device key's signature over `"ZURVAN/REQUEST/2\0" ‖ ` those bytes (3373); 5,462 bytes in all.
-`nonce` is the activation API challenge (§10) or all zero in a request file. `created` is the device's
-Unix time (informational).
+`0x57 ‖ product_id(16) ‖ fingerprint(15) ‖ source(1) ‖ device_key(32) ‖ key_hash(32) ‖ nonce(32) ‖ created(8)`,
+signed with domain `"ZURVAN/REQUEST/4\0"`; 201 bytes in all. `nonce` is the activation API challenge
+(§10) or all zero in a request file. `created` is the device's Unix time (informational).
 
-### 8.2 Release (format `0x55`)
+### 8.2 Check-in (format `0x5A`)
 
-`0x55 ‖ product_id(16) ‖ fingerprint(15) ‖ license_id(3) ‖ device_key(1984) ‖ nonce(32)` followed by the device
-key's signature over `"ZURVAN/RELEASE/2\0" ‖ ` those bytes (3373). The Manager accepts it only when
-`device_key` is the key recorded for the license's current seat on that computer.
+`0x5A ‖ product_id(16) ‖ fingerprint(15) ‖ license_id(3) ‖ device_key(32) ‖ nonce(32)`, signed with domain
+`"ZURVAN/CHECKIN/4\0"`; 163 bytes. It asks for the license as the Manager would issue it now.
 
-### 8.3 Receipt (format `0x56`)
+### 8.3 Release (format `0x58`)
 
-`0x56 ‖ signature(3373) ‖ cert_len(2) ‖ certificate`, where a trusted signing key signs
-`"ZURVAN/RELEASED/2\0" ‖ product_id ‖ fingerprint ‖ license_id(3) ‖ nonce`. The Manager self-verifies
-the receipt before it frees the seat. The app deletes its
-license only after the receipt verifies.
+The same layout with format `0x58` and domain `"ZURVAN/RELEASE/4\0"`. The Manager accepts a check-in or a
+release only when `device_key` is the key recorded for the license's current seat on that computer.
+
+### 8.4 Receipt (format `0x59`)
+
+`0x59 ‖ key(1) ‖ signature(3373)`, where publisher key `key` signs
+`"ZURVAN/RELEASED/4\0" ‖ product_id ‖ fingerprint ‖ license_id(3) ‖ nonce` of the release. The Manager
+self-verifies the receipt before it frees the seat. The app deletes its license only after the receipt verifies.
 
 ## 9. Files
 
@@ -270,24 +257,24 @@ Readers ignore text before and after the block, and whitespace inside it. Input 
 
 ## 10. Activation API
 
-HTTPS, `POST`, JSON bodies of at most 32 KiB, `[]byte` fields in Base64. Paths are relative to the
+HTTPS, `POST`, JSON bodies of at most 16 KiB, `[]byte` fields in Base64. Paths are relative to the
 activation address.
 
 | Path | Request | 200 response |
 |---|---|---|
-| `/api/v1/challenge` | `{}` | `{"nonce": 32 bytes, "work": bits, "computer_name": true}` |
-| `/api/v1/setup` | `{"license_key": text, "request": §8.1 with the nonce, "counter": n, "computer_name": text}` | `{"license": §6.2}` |
-| `/api/v1/deactivate` | `{"release": §8.2 with the nonce, "counter": n}` | `{"receipt": §8.3}` |
+| `/api/v1/challenge` | `{}` | `{"nonce": 32 bytes, "work": bits}` |
+| `/api/v1/setup` | `{"license_key": text, "request": §8.1 with the nonce, "counter": n, "computer_name": text, "move": bool}` | `{"license": §6.1}` |
+| `/api/v1/checkin` | `{"checkin": §8.2 with the nonce, "counter": n}` | `{"license": §6.1}` |
+| `/api/v1/deactivate` | `{"release": §8.3 with the nonce, "counter": n}` | `{"receipt": §8.4}` |
 
-`computer_name` is optional on both sides. A server that accepts it says `"computer_name": true` in the
-challenge, and only then does a client send it: servers refuse unknown fields, so older servers never
-receive it. It is the name the computer reports for staff (its host name, or one the app chose), at most
-64 characters after cleaning (`protocol.CleanComputerName`: valid UTF-8, no control or invisible
-formatting characters except the zero-width joiners, single spaces). It is not part of the signed
-request, proves nothing, and servers only store and show it.
+`computer_name` (optional) is the name the computer reports for staff (its host name, or one the app
+chose), at most 64 characters after cleaning (`protocol.CleanComputerName`: valid UTF-8, no control or
+invisible formatting characters except the zero-width joiners, single spaces). It is not part of the
+signed request, proves nothing, and servers only store and show it. `move` (optional) asks to move the
+license here from the computer it is set up on (§10.1).
 
 Every other response is `{"error": code, "message": text}` with code `invalid_key`, `in_use`,
-`moves_exhausted`, `license_expired`, `license_canceled`, `not_set_up`, `bad_challenge`,
+`moves_exhausted`, `license_expired`, `license_canceled`, `not_set_up`, `moved`, `bad_challenge`,
 `rate_limited`, `unavailable` or `bad_request`. `invalid_key` covers an unknown key, a key for
 another product and a malformed request alike.
 
@@ -298,6 +285,18 @@ A nonce is single-use and expires after 5 minutes. `setup` requires
 signature. Limits are per client address and per key hash; repeated failures for one key lock it
 for an hour.
 
+- **Setup** on the computer that holds the seat returns a fresh license. On another computer it returns
+  `in_use`, unless `move` is set: then the Manager ends the old seat as *moved* and sets up this computer,
+  if the license had no move or staff release in the last 12 months and at most 4 online setups in that
+  time; otherwise `moves_exhausted`. A moved computer keeps its license until its current expiry and is
+  never renewed.
+- **Check-in** returns the license for the seat with the current expiry, signed by the active key; `moved`
+  when that computer's seat ended; `license_canceled` when the license was canceled; `not_set_up` when the
+  Manager knows no such seat. The app saves the returned license only if it verifies (§6.2) and its
+  effective expiry is not earlier than the one it has.
+- The public page `/activate` accepts a license key and a request file (§8.1) and returns a license file,
+  under the same limits. It requires the license key itself: a request carries only the key's hash.
+
 ### 10.2 Proof of work
 
 When `work > 0`, the client finds `counter` such that
@@ -307,7 +306,7 @@ refuse `work > 24`.
 ## 11. Device state and time
 
 The state directory holds `license` (the §9 file), `renewal` (the latest applied code),
-`device.key` (hex of the 64-byte hybrid seed of the device key, mode 0600; any other content is
+`device.key` (hex of the 32-byte Ed25519 seed of the device key, mode 0600; any other content is
 replaced by a new key when one is needed) and `clock`. Files are written atomically
 (temporary file, fsync, rename, fsync of the directory where supported); symlinks, FIFOs and devices
 are refused; saved state is never trusted and is re-verified on every load. A license whose
@@ -328,44 +327,46 @@ or patching the binary (see [SECURITY.md](SECURITY.md)).
 
 Format bytes identify each object and version. A new layout gets a new format byte; verifiers
 reject unknown formats (`UnsupportedFormat`: "update the app"). Domain tags change with any change
-to a signed message. Replacing the signing key changes no format: new keys reach apps inside their
-certificates. Protocol v1 (bundle files, 32-character request codes, 120-character activation codes)
-was never released and is not supported. Protocol v2 (Ed25519 only: formats `0x31`, `0x41`, `0x51`–`0x53`
-and `r<N>:` build settings) issued no production licenses and is not supported; v3 replaced it.
-License keys (`0x21`) and renewal codes (`0x22`) are unchanged: they rely on SHA-256 only.
+to a signed message. Protocol v1 was never released. Protocols v2 (Ed25519 only: formats `0x31`, `0x41`,
+`0x51`–`0x53`, `r<N>:` build settings) and v3 (certificates: formats `0x32`, `0x42`, `0x54`–`0x56`,
+`h<N>:` build settings) issued no production licenses and are not supported; v4 replaced them.
+License keys (`0x21`) and renewal codes (`0x22`) are unchanged since v2: they rely on SHA-256 only.
 
 ## 13. Test vectors (development keys; never used for real licenses)
 
-Hybrid seeds are `SHA-512(label)`: bytes `[0..32)` are the Ed25519 seed and `[32..64)` the ML-DSA-65 seed.
-ML-DSA-65 signatures here are deterministic (FIPS 204 `ML-DSA.Sign` with `rnd = 0^32`). The full bytes of
-every object, and the ML-DSA-65 public keys, are in [spec/vectors.txt](spec/vectors.txt).
+The publisher key's seed is `SHA-512(label)`: bytes `[0..32)` are the Ed25519 seed and `[32..64)` the
+ML-DSA-65 seed. ML-DSA-65 signatures here are deterministic (FIPS 204 `ML-DSA.Sign` with `rnd = 0^32`).
+The device key's Ed25519 seed is `SHA-256(label)`. The full bytes of every object, and key 1's public key,
+are in [spec/vectors.txt](spec/vectors.txt).
 
 ```text
-root 1 seed       SHA-512("zurvan test root 1")
-signing key seed  SHA-512("zurvan test signing key 1")     key number 1, certificate created_day 2520
-device key seed   SHA-512("zurvan test device")
-build setting     h1:6f35550ae5964d0ac1466a957f524e7de3d7fc86bfa3a8c1e132d6c7b5ced893
+publisher key 1   seed SHA-512("zurvan test publisher key 1"), fingerprint d799e0d6af30cc96
+device key        seed SHA-256("zurvan test device")
 product slug      example-app      → product_id b0c28bfd19208068fca6a422351a8327
-product build     h1:6f35550ae5964d0ac1466a957f524e7de3d7fc86bfa3a8c1e132d6c7b5ced893,product=example-app
 machine id        0123456789abcdef0123456789abcdef (source 0x01)
 fingerprint       908ec2f8d6b1c098cd88f3b3b9b4ae
 license key       secret = SHA-256("zurvan test license key")[0..12)
                   47E6-R5Q1-6VC8-KBJT-3YHP-XCK0
 key hash          0fae3a48032b7f19f2e275ab31a25197fc123af7c4363efed66e5ed8b8f41f4c
-certificate       root 1 certifies signing key 1; 7,348 bytes
-                  SHA-256 25d2e60a283baff77ab6c662d6a4ec5c6a38413f2c7b4a287a55f187b0f36655
-license           id 0x5a3c91, issued 2520, expiry 2883, chain base 2520, length 18262, entitlements sync, export
+license           key 1, id 0x5a3c91, issued 2520, expiry 2883, chain base 2520, length 18262,
+                  entitlements sync, export; 3,473 bytes
 chain seed        SHA-256("zurvan test chain seed")         → lock a65587dd3e3cadc7b1a4
-license bytes     SHA-256 e4193575f1f9e9465276a9fda37503757e2dac9ba80b557870b7b9080d06b7e7
+license bytes     SHA-256 124c23f6ff4eab38ded3f3cf7eef33ac5c15a26b931f7b495bf8ea6ca35f387a
 renewal code      to day 3248 (step 728): 481D-H145-4JQW-E5FZ-Z5RC-YSQJ
-request           with key hash above, zero nonce, created 1795000000:
-                  SHA-256 4499a913f13947756cdf2fe8baeb6a12c43540ca949931e3540286f84b17fe5e
+request           with key hash above, zero nonce, created 1795000000; 201 bytes:
+                  SHA-256 a985778ea0e97296039e1c13aa3089ba7c50ecf252a3e2e3c91f581bc404ba2d
+nonce             SHA-256("zurvan test nonce")
+check-in          license 0x5a3c91 with that nonce; 163 bytes:
+                  SHA-256 212a5dda650f4be7046fce1568dda726583215fd6b5c70ef8be554830ab704a4
+release           the same fields with format 0x58 (bytes in spec/vectors.txt)
+receipt           key 1 for that release; 3,375 bytes:
+                  SHA-256 c2a88fee74fbf5204a7ae9258bbe0d8173839695dd76f25ebae4273a37a9de3f
 ```
 
-Negative cases (a flipped bit in every byte, either signature half altered, swapped or missing, a wrong
-ML-DSA context, truncation, trailing data, protocol v2 formats, wrong product and device, untrusted and
-distrusted keys, every typo position, renewal steps and values off by one, perpetual licenses, clock
-rollback) are Go tests in `protocol` and the module root. `spec/verify.py vectors` reproduces
-every value above from this document and `spec/vectors.txt` alone: it recomputes every byte except the
-ML-DSA-65 halves (keys and signatures), whose signatures it verifies with its own FIPS 204 code.
+Negative cases (every bit of the license and request flipped, either signature half altered, swapped or
+missing, a wrong ML-DSA context, truncation, trailing data, protocol v2 and v3 formats, wrong product and
+device, untrusted keys, every typo position, renewal steps and values off by one, perpetual licenses, clock
+rollback) are Go tests in `protocol` and the module root. `spec/verify.py vectors` reproduces every value
+above from this document and `spec/vectors.txt` alone: it recomputes every byte except the ML-DSA-65
+halves (key 1's public key and its signatures), whose signatures it verifies with its own FIPS 204 code.
 `TestIndependentCrossCheck` feeds it 300 random Go-signed licenses with renewal codes.

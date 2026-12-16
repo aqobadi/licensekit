@@ -13,7 +13,12 @@ var (
 	LicenseFile   = licenseFile
 	ClockFile     = clockFile
 	DeviceKeyFile = deviceKeyFile
+	CheckInFile   = checkInFile
 )
 
-// InitCheck reports whether its caller is a package initializer.
-func InitCheck() bool { return calledFromInit("github.com/aqobadi/licensekit.InitCheck") }
+// SetCheckInTiming shortens the background check-in for a test.
+func SetCheckInTiming(delay, interval, retry time.Duration) (restore func()) {
+	d, i, r := checkInDelay, checkInInterval, checkInRetry
+	checkInDelay, checkInInterval, checkInRetry = delay, interval, retry
+	return func() { checkInDelay, checkInInterval, checkInRetry = d, i, r }
+}

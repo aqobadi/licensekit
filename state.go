@@ -17,8 +17,9 @@ import (
 const (
 	licenseFile   = "license"    // the armored license
 	renewalFile   = "renewal"    // the latest applied renewal code
-	deviceKeyFile = "device.key" // this installation's hybrid key seed (hex, 64 bytes)
+	deviceKeyFile = "device.key" // this installation's Ed25519 key seed (hex, 32 bytes)
 	clockFile     = "clock"      // the clock high-water mark
+	checkInFile   = "checkin"    // the last check-in: "<unix> <license id> <result>"
 )
 
 // defaultStateDir returns the per-user application data directory for a

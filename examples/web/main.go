@@ -2,9 +2,10 @@
 // page and enforces the license. Real apps put the page behind their
 // administrator sign-in.
 //
-// Put zurvan_license.go from the Manager's product page in this folder, then
+// The publisher keys come with LicenseKit. To try it against a development
+// Manager (make dev), point the build at that Manager's keys:
 //
-//	go run . -addr 127.0.0.1:47821
+//	go run -ldflags "-X github.com/aqobadi/licensekit.publisher=$(cat publisher-value.txt)" . -addr 127.0.0.1:47821
 package main
 
 import (
@@ -14,19 +15,24 @@ import (
 	"os"
 
 	"github.com/aqobadi/licensekit"
-	"github.com/aqobadi/licensekit/licenseui"
 )
+
+// serverURL is the Manager's activation address. Real apps write their own
+// here; LICENSEKIT_SERVER_URL overrides it.
+const serverURL = "http://127.0.0.1:47820"
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:47821", "listen address (keep it on loopback)")
 	flag.Parse()
-	lic, err := licensekit.Open("", licensekit.Options{StateDir: os.Getenv("EXAMPLE_STATE_DIR"), DeviceID: os.Getenv("EXAMPLE_DEVICE_ID")})
+	lic, err := licensekit.Open("example-app", licensekit.Options{ServerURL: serverURL, Logf: log.Printf,
+		StateDir: os.Getenv("EXAMPLE_STATE_DIR"), DeviceID: os.Getenv("EXAMPLE_DEVICE_ID")})
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer lic.Close()
 	mux := http.NewServeMux()
 	// The License page. Wrap it in your admin authentication.
-	mux.Handle("/license/", http.StripPrefix("/license", licenseui.Handler(lic, licenseui.Options{Name: "Example App"})))
+	mux.Handle("/license/", http.StripPrefix("/license", lic.Handler(licensekit.PageOptions{Name: "Example App"})))
 	// Licensed work: check the license on every operation that needs it.
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		if lic.Status().State != licensekit.Active {

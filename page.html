@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>License · {{.Name}}</title>
-<link rel="stylesheet" href="licenseui.css">
+<link rel="stylesheet" href="license.css">
 </head>
 <body>
 <main class="lk">
@@ -16,11 +16,22 @@
       {{if .S.LicenseID}}<span class="lk-muted">License {{.S.LicenseID}}</span>{{end}}
     </div>
     <p>{{.S.Message}}</p>
+    {{if .S.Moved}}<p class="lk-warn">This license moved to another computer. It works here until it expires and can't be renewed.</p>
+    {{else if .S.Canceled}}<p class="lk-warn">This license was canceled. It works here until it expires and can't be renewed.</p>{{end}}
     {{if .Warn}}<p class="lk-warn">{{if eq .S.DaysLeft 0}}Last day.{{else}}{{.S.DaysLeft}} days left.{{end}}</p>{{end}}
   </section>
 
   {{if .Done}}<p class="lk-ok" role="status">{{.Done}}</p>{{end}}
   {{if .Error}}<p class="lk-err" role="alert">{{.Error}}</p>{{end}}
+
+  {{if .MoveKey}}
+  <form method="post" class="lk-card">
+    <strong>Move the license here?</strong>
+    <p class="lk-muted">Once a year. The other computer keeps it until it expires, without renewals.</p>
+    <input type="hidden" name="code" value="{{.MoveKey}}">
+    <button name="action" value="move">Move to this computer</button>
+  </form>
+  {{end}}
 
   <form method="post" class="lk-card">
     <label for="lk-code">{{if eq .S.State.String "NotActivated"}}License key{{else}}Renewal code or license key{{end}}</label>
@@ -37,7 +48,8 @@
   <details class="lk-card">
     <summary>No internet?</summary>
     <form method="post">
-      <p class="lk-muted">Save a request file, send it to us, then open the license file we return.</p>
+      {{if .Activation}}<p class="lk-muted">Save a request file. On any device with internet, open <a href="{{.Activation}}" rel="noopener">{{.Activation}}</a>, enter your license key and the request file, then open the license file you get here.</p>
+      {{else}}<p class="lk-muted">Save a request file, send it to us, then open the license file we return.</p>{{end}}
       <label for="lk-key">License key</label>
       <input id="lk-key" name="code" autocomplete="off" spellcheck="false" required>
       <button name="action" value="request">Save request file</button>

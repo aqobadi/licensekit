@@ -5,6 +5,33 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+**Breaking: protocol v4, one package, nothing to configure** (needs Zurvan App Manager with protocol v4
+and new keys; customers activate once more). See INTEGRATION.md §7 to upgrade.
+
+- **The publisher's public keys come with LicenseKit** (`publisher.go`): no `zurvan_license.go`, no
+  `SetBuild`, no `LICENSEKIT_BUILD`. `Open("<slug>", Options{ServerURL: "<activation address>"})` is the
+  whole setup; without a `ServerURL` the app never goes online. `-ldflags -X …/licensekit.publisher=…`
+  points a development build at a development Manager.
+- **One package.** `online` and `licenseui` are gone: `lic.Enter`, `lic.Activate`, `lic.Deactivate` and
+  `lic.Handler(PageOptions{…})` replace them. `protocol` stays free of networking.
+- **Daily check-in.** With a `ServerURL`, the app checks in shortly after `Open` and once a day, and saves
+  the license the Manager issues now: renewals and re-signed licenses arrive without codes. It never
+  shortens a license. `CheckIn`, `Close`, `Options.Logf`, `Status.CheckedIn`, `Status.Moved` and
+  `Status.Canceled` are new.
+- **Move here.** `MoveHere` moves a license from the computer that holds it, once a year; the License page
+  offers **Move to this computer** after `KeyInUse`.
+- **Smaller formats.** Licenses carry one hybrid signature and name their key: about 3.5 KB instead of
+  25–40 KB. Device keys are Ed25519; a request is 201 bytes. Formats `0x33`, `0x57`–`0x5A`
+  (PROTOCOL.md); v3 objects are `UnsupportedFormat`. A v0.6 device key is replaced on first use.
+- The License page links the vendor's offline activation page (`<ServerURL>/activate`) for computers
+  without internet; request files go there instead of to staff.
+- Request files say what to do with them: open `<ServerURL>/activate` with the license key, or, without
+  a `ServerURL`, send the file to the vendor.
+- Docs: INTEGRATION.md reorganized (servers and containers get their own section, the move flow in code,
+  network and proxy needs, the development Manager under testing); the coding-agent prompt follows it.
+- `licensekittest`: `New` needs the product slug; `UsePublisherKeys`, `Renew` and `Cancel` are new;
+  `UseBuildSetting` is gone. Its server answers check-ins and allows one move.
+
 ## v0.6.0 — 2026-12-14
 
 - Docs: the README puts `zurvan_license.go` right after installing; INTEGRATION.md covers Docker and

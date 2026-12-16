@@ -13,7 +13,6 @@ import (
 
 	"github.com/aqobadi/licensekit"
 	"github.com/aqobadi/licensekit/licensekittest"
-	"github.com/aqobadi/licensekit/online"
 )
 
 const product = "example-app"
@@ -181,6 +180,9 @@ func TestPerpetualAndRequestFile(t *testing.T) {
 	if strings.Contains(strings.ReplaceAll(string(req), "-", ""), strings.ReplaceAll(key, "-", "")) {
 		t.Fatal("the request file contains the license key")
 	}
+	if !strings.Contains(string(req), "# Send this file to your vendor.") {
+		t.Fatalf("offline-only request file should say to send it:\n%s", req)
+	}
 	file, err := h.iss.LicenseFile(req)
 	if err != nil {
 		t.Fatal(err)
@@ -235,20 +237,20 @@ func TestOnlineSetupMoveAndDeactivate(t *testing.T) {
 	a := h.open(t.TempDir(), "computer-a-0001", opts)
 	b := h.open(t.TempDir(), "computer-b-0002", opts)
 	key := h.iss.NewKey(licensekittest.Terms{Expires: day("2027-11-24"), Features: []string{"export"}})
-	if err := online.Enter(ctx, a, " "+strings.ToLower(key)+"\n"); err != nil {
+	if err := a.Enter(ctx, " "+strings.ToLower(key)+"\n"); err != nil {
 		t.Fatal(err)
 	}
 	if s := a.Status(); s.State != licensekit.Active || !s.CanDeactivate || !a.Has("export") {
 		t.Fatalf("%+v", s)
 	}
 	// Setting up the same computer again is harmless.
-	if err := online.Activate(ctx, a, key); err != nil {
+	if err := a.Activate(ctx, key); err != nil {
 		t.Fatal(err)
 	}
-	if err := online.Activate(ctx, b, key); kind(err) != licensekit.KeyInUse {
+	if err := b.Activate(ctx, key); kind(err) != licensekit.KeyInUse {
 		t.Fatalf("second computer: %v", err)
 	}
-	if err := online.Activate(ctx, b, h.iss.NewKey(licensekittest.Terms{})[:5]+"0000-0000-0000-0000-0000"); kind(err) == 0 {
+	if err := b.Activate(ctx, h.iss.NewKey(licensekittest.Terms{})[:5]+"0000-0000-0000-0000-0000"); kind(err) == 0 {
 		t.Fatal("bad key accepted")
 	}
 	// Renewal codes still work offline after an online setup.
@@ -256,20 +258,20 @@ func TestOnlineSetupMoveAndDeactivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := online.Enter(ctx, a, code); err != nil {
+	if err := a.Enter(ctx, code); err != nil {
 		t.Fatal(err)
 	}
 	// Move: deactivate A, then set up B with the same key.
-	if err := online.Deactivate(ctx, a); err != nil {
+	if err := a.Deactivate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if s := a.Status(); s.State != licensekit.NotActivated || s.CanDeactivate {
 		t.Fatalf("%+v", s)
 	}
-	if err := online.Deactivate(ctx, a); kind(err) != licensekit.NotDeactivatable {
+	if err := a.Deactivate(ctx); kind(err) != licensekit.NotDeactivatable {
 		t.Fatalf("second deactivate: %v", err)
 	}
-	if err := online.Activate(ctx, b, key); err != nil {
+	if err := b.Activate(ctx, key); err != nil {
 		t.Fatal(err)
 	}
 	if b.Status().State != licensekit.Active {
@@ -281,20 +283,27 @@ func TestOnlineErrorsAndServerAddress(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	key := h.iss.NewKey(licensekittest.Terms{})
-	// No server in the build and none configured.
+	// No server configured: offline only.
 	l := h.open(t.TempDir(), "device-one-0001")
-	if err := online.Activate(ctx, l, key); kind(err) != licensekit.Offline {
+	if err := l.Activate(ctx, key); kind(err) != licensekit.NeedsOnline {
 		t.Fatalf("no server: %v", err)
+	}
+	if err := l.CheckIn(ctx); kind(err) != licensekit.Offline {
+		t.Fatalf("check-in without a server: %v", err)
 	}
 	// An unreachable server.
 	l = h.open(t.TempDir(), "device-one-0001", licensekit.Options{ServerURL: "http://127.0.0.1:1"})
-	if err := online.Activate(ctx, l, key); kind(err) != licensekit.Offline {
+	if err := l.Activate(ctx, key); kind(err) != licensekit.Offline {
 		t.Fatalf("unreachable: %v", err)
 	}
-	// The environment overrides the build, and Options override both.
+	// The request file names the activation page.
+	if _, req, err := l.RequestFile(key); err != nil || !strings.Contains(string(req), "open http://127.0.0.1:1/activate and enter your license key") {
+		t.Fatalf("request file without the activation page: %v\n%s", err, req)
+	}
+	// The environment overrides Options.
 	t.Setenv("LICENSEKIT_SERVER_URL", h.iss.Server(t))
-	l = h.open(t.TempDir(), "device-one-0001")
-	if err := online.Activate(ctx, l, key); err != nil {
+	l = h.open(t.TempDir(), "device-one-0001", licensekit.Options{ServerURL: "http://127.0.0.1:1"})
+	if err := l.Activate(ctx, key); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := licensekit.OpenAt(product, licensekit.Options{ServerURL: "http://example.com", DeviceID: "device-one-0001"}, h.clk.now); kind(err) != licensekit.NotConfigured {
@@ -398,14 +407,13 @@ func FuzzApply(f *testing.F) {
 	})
 }
 
-// A device key from LicenseKit v0.1 (a 32-byte Ed25519 seed) is replaced by
-// a hybrid key, and a hybrid-signed license larger than the old 16 KiB
-// state file limit survives a restart.
-func TestOldDeviceKeyReplacedAndLargeLicenseSaved(t *testing.T) {
+// A device key from LicenseKit v0.6 or earlier (a 64-byte hybrid seed) is
+// replaced by an Ed25519 key, and the small v4 license survives a restart.
+func TestOldDeviceKeyReplaced(t *testing.T) {
 	h := newHarness(t)
 	dir := t.TempDir()
 	keyFile := filepath.Join(dir, licensekit.DeviceKeyFile)
-	if err := os.WriteFile(keyFile, []byte(strings.Repeat("ab", 32)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(keyFile, []byte(strings.Repeat("ab", 64)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	l := h.open(dir, "device-one-0001")
@@ -413,21 +421,151 @@ func TestOldDeviceKeyReplacedAndLargeLicenseSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(req) > 600 {
+		t.Fatalf("request file is %d bytes", len(req))
+	}
 	seed, _ := os.ReadFile(keyFile)
-	if got := len(strings.TrimSpace(string(seed))); got != 128 {
-		t.Fatalf("device key file holds %d hex digits, want 128", got)
+	if got := len(strings.TrimSpace(string(seed))); got != 64 {
+		t.Fatalf("device key file holds %d hex digits, want 64", got)
 	}
 	file, err := h.iss.LicenseFile(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(file) <= 16<<10 {
-		t.Fatalf("license file is only %d bytes", len(file))
+	if len(file) > 5<<10 {
+		t.Fatalf("license file is %d bytes", len(file))
 	}
 	if err := l.Apply(string(file)); err != nil {
 		t.Fatal(err)
 	}
 	if s := h.open(dir, "device-one-0001").Status(); s.State != licensekit.Active {
 		t.Fatalf("after restart: %+v", s)
+	}
+}
+
+// Move here: a key in use elsewhere moves once; the old computer learns it
+// at check-in and keeps working until its expiry.
+func TestMoveHere(t *testing.T) {
+	h := newHarness(t)
+	opts := licensekit.Options{ServerURL: h.iss.Server(t)}
+	ctx := context.Background()
+	dirA := t.TempDir()
+	a := h.open(dirA, "computer-a-0001", opts)
+	b := h.open(t.TempDir(), "computer-b-0002", opts)
+	c := h.open(t.TempDir(), "computer-c-0003", opts)
+	key := h.iss.NewKey(licensekittest.Terms{Expires: day("2027-11-24")})
+	if err := a.Enter(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Enter(ctx, key); kind(err) != licensekit.KeyInUse {
+		t.Fatalf("in use: %v", err)
+	}
+	if err := b.MoveHere(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if s := b.Status(); s.State != licensekit.Active || s.Moved || s.CheckedIn.IsZero() {
+		t.Fatalf("B: %+v", s)
+	}
+	if err := a.CheckIn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := a.Status(); s.State != licensekit.Active || !s.Moved || s.CanDeactivate {
+		t.Fatalf("A after the move: %+v", s)
+	}
+	// The result survives a restart.
+	if s := h.open(dirA, "computer-a-0001", opts).Status(); !s.Moved {
+		t.Fatalf("A reopened: %+v", s)
+	}
+	if err := c.MoveHere(ctx, key); kind(err) != licensekit.MovesExhausted {
+		t.Fatalf("second move: %v", err)
+	}
+	// Renewals reach only the computer that holds the license.
+	if err := h.iss.Renew(key, day("2028-11-24")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CheckIn(ctx); err != nil || a.Status().Expires.Equal(day("2028-11-24")) {
+		t.Fatalf("A renewed after moving: %v %+v", err, a.Status())
+	}
+	if err := b.CheckIn(ctx); err != nil || !b.Status().Expires.Equal(day("2028-11-24")) {
+		t.Fatalf("B not renewed: %v %+v", err, b.Status())
+	}
+}
+
+// Check-in brings renewals without codes, never shortens a license, keeps
+// renewal codes, and reports cancellation.
+func TestCheckIn(t *testing.T) {
+	h := newHarness(t)
+	opts := licensekit.Options{ServerURL: h.iss.Server(t)}
+	ctx := context.Background()
+	dir := t.TempDir()
+	l := h.open(dir, "computer-a-0001", opts)
+	if err := l.CheckIn(ctx); kind(err) != licensekit.NotDeactivatable {
+		t.Fatalf("check-in before activation: %v", err)
+	}
+	key := h.iss.NewKey(licensekittest.Terms{Expires: day("2027-11-24"), Features: []string{"export"}})
+	if err := l.Enter(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing changed: the same license, recorded as checked in.
+	h.clk.add(time.Hour)
+	if err := l.CheckIn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := l.Status(); !s.CheckedIn.Equal(h.clk.now()) || !s.Expires.Equal(day("2027-11-24")) {
+		t.Fatalf("%+v", s)
+	}
+	// Staff renew: the next check-in brings the new expiry.
+	h.iss.Renew(key, day("2028-11-24"))
+	if err := l.CheckIn(ctx); err != nil || !l.Status().Expires.Equal(day("2028-11-24")) {
+		t.Fatalf("renewal: %v %+v", err, l.Status())
+	}
+	// A renewal code beyond the Manager's expiry is kept: check-in never shortens.
+	code, err := h.iss.RenewalCode(key, day("2029-11-24"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Enter(ctx, code); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.CheckIn(ctx); err != nil || !l.Status().Expires.Equal(day("2029-11-24")) {
+		t.Fatalf("check-in shortened the license: %v %+v", err, l.Status())
+	}
+	// Canceled: reported, still working until expiry, and remembered after a restart.
+	h.iss.Cancel(key)
+	if err := l.CheckIn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.open(dir, "computer-a-0001", opts).Status(); s.State != licensekit.Active || !s.Canceled || !l.Has("export") {
+		t.Fatalf("canceled: %+v", s)
+	}
+}
+
+// Open checks in by itself shortly after start, unless the last check-in
+// is recent.
+func TestBackgroundCheckIn(t *testing.T) {
+	defer licensekit.SetCheckInTiming(10*time.Millisecond, time.Hour, time.Hour)()
+	iss := licensekittest.New(t, product)
+	opts := licensekit.Options{ServerURL: iss.Server(t), StateDir: t.TempDir()}
+	key := iss.NewKey(licensekittest.Terms{Expires: time.Now().AddDate(1, 0, 0)})
+	if err := iss.Open(t, opts).Enter(context.Background(), key); err != nil {
+		t.Fatal(err)
+	}
+	iss.Renew(key, time.Now().AddDate(2, 0, 0))
+	waitDays := func(l *licensekit.License, want func(int) bool) bool {
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if want(l.Status().DaysLeft) {
+				return true
+			}
+		}
+		return false
+	}
+	// Activation counts as a check-in: a restart within the day doesn't call.
+	if l := iss.Open(t, opts); waitDays(l, func(d int) bool { return d > 400 }) {
+		t.Fatal("checked in again right after activation")
+	}
+	// Without a recent check-in, Open picks up the renewal by itself.
+	os.Remove(filepath.Join(opts.StateDir, licensekit.CheckInFile))
+	if l := iss.Open(t, opts); !waitDays(l, func(d int) bool { return d > 400 }) {
+		t.Fatalf("no background check-in: %+v", l.Status())
 	}
 }

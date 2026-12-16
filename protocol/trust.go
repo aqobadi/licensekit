@@ -5,130 +5,97 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// Trust is what an application build trusts (spec §2): the hashes of root
-// public keys, distrusted signing keys, and the default address of the
-// activation API. Apps receive it at build time; nothing at run time can
-// change it.
+// MaxKeys is the most publisher keys a build trusts.
+const MaxKeys = 16
+
+// Trust is the set of publisher keys an application build trusts (spec §2).
+// LicenseKit compiles it in; nothing at run time can change it.
 type Trust struct {
-	Roots      map[uint8][32]byte // RootHash of each trusted root key
-	Distrusted map[uint16]bool    // signing key numbers
-	ServerURL  string             // default activation API address, may be empty
-	Product    string             // product slug compiled into the app, may be empty for older builds
+	Keys map[uint8]PublicKey // by key number (1..255)
 }
 
-// RootHash identifies a root public key in the build setting (spec §2).
-func RootHash(pub PublicKey) [32]byte {
-	return sha256.Sum256(append([]byte("ZURVAN/ROOT/2\x00"), pub...))
+// Key returns trusted key n, or an Untrusted error.
+func (t *Trust) Key(n uint8) (PublicKey, error) {
+	if t == nil {
+		return nil, &Error{Kind: Untrusted}
+	}
+	k, ok := t.Keys[n]
+	if !ok || len(k) != PublicKeySize {
+		return nil, &Error{Kind: Untrusted}
+	}
+	return k, nil
 }
 
-// ParseTrust parses the build setting, a comma-separated list of
-// "h<N>:<64 hex>" root hashes, "-s<N>" distrusted signing keys and an optional
-// "url=<https URL>" and "product=<slug>" (spec §2). The Ed25519-only
-// "r<N>:" roots of protocol v2 are refused.
+// KeyFingerprint is a short, stable name for a publisher public key: the
+// first 16 hex digits of SHA-256("ZURVAN/PUBLISHER-KEY/4\0" ‖ key).
+func KeyFingerprint(pub PublicKey) string {
+	h := sha256.Sum256(append([]byte("ZURVAN/PUBLISHER-KEY/4\x00"), pub...))
+	return hex.EncodeToString(h[:8])
+}
+
+// ParseTrust parses a trust value: a comma-separated list of
+// "k<N>:<hex public key>" items (spec §2).
 func ParseTrust(s string) (*Trust, error) {
-	t := &Trust{Roots: map[uint8][32]byte{}, Distrusted: map[uint16]bool{}}
+	t := &Trust{Keys: map[uint8]PublicKey{}}
 	for item := range strings.SplitSeq(strings.TrimSpace(s), ",") {
 		item = strings.TrimSpace(item)
-		switch {
-		case item == "":
+		if item == "" {
 			continue
-		case strings.HasPrefix(item, "product="):
-			slug := strings.TrimPrefix(item, "product=")
-			if t.Product != "" || !ValidSlug(slug) {
-				return nil, fmt.Errorf("trust: invalid or repeated product %q", slug)
-			}
-			t.Product = slug
-		case strings.HasPrefix(item, "url="):
-			u := item[len("url="):]
-			if err := CheckServerURL(u); err != nil {
-				return nil, err
-			}
-			t.ServerURL = strings.TrimRight(u, "/")
-		case strings.HasPrefix(item, "-s"):
-			n, err := strconv.ParseUint(item[2:], 10, 16)
-			if err != nil || n == 0 {
-				return nil, fmt.Errorf("trust: bad distrusted key %q", item)
-			}
-			t.Distrusted[uint16(n)] = true
-		case strings.HasPrefix(item, "r"):
-			return nil, errors.New("trust: this build setting is from an older Manager (Ed25519-only roots); " +
-				"copy the build setting again from Settings → Signing")
-		case strings.HasPrefix(item, "h"):
-			num, key, ok := strings.Cut(item[1:], ":")
-			n, err := strconv.ParseUint(num, 10, 8)
-			sum, herr := hex.DecodeString(key)
-			if !ok || err != nil || n == 0 || herr != nil || len(sum) != sha256.Size || key != strings.ToLower(key) {
-				return nil, fmt.Errorf("trust: bad root %q", item)
-			}
-			if _, dup := t.Roots[uint8(n)]; dup {
-				return nil, fmt.Errorf("trust: root %d listed twice", n)
-			}
-			t.Roots[uint8(n)] = [32]byte(sum)
-		default:
-			return nil, fmt.Errorf("trust: unknown item %q", item)
 		}
+		num, key, ok := strings.Cut(item, ":")
+		n, err := strconv.ParseUint(strings.TrimPrefix(num, "k"), 10, 8)
+		pub, herr := hex.DecodeString(key)
+		if !ok || !strings.HasPrefix(num, "k") || err != nil || n == 0 || herr != nil ||
+			len(pub) != PublicKeySize || key != strings.ToLower(key) {
+			return nil, fmt.Errorf("trust: bad publisher key %q", clip(item))
+		}
+		if _, dup := t.Keys[uint8(n)]; dup {
+			return nil, fmt.Errorf("trust: key %d listed twice", n)
+		}
+		t.Keys[uint8(n)] = PublicKey(pub)
 	}
-	if len(t.Roots) == 0 {
-		return nil, errors.New("trust: no root keys")
+	if len(t.Keys) == 0 {
+		return nil, errors.New("trust: no publisher keys")
 	}
-	if len(t.Roots) > MaxRoots {
-		return nil, fmt.Errorf("trust: more than %d root keys", MaxRoots)
+	if len(t.Keys) > MaxKeys {
+		return nil, fmt.Errorf("trust: more than %d publisher keys", MaxKeys)
 	}
 	return t, nil
 }
 
-// String returns the canonical build setting.
+func clip(s string) string {
+	if len(s) > 24 {
+		return s[:24] + "…"
+	}
+	return s
+}
+
+// Numbers returns the trusted key numbers in ascending order.
+func (t *Trust) Numbers() []uint8 {
+	var out []uint8
+	for n := range t.Keys {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// String returns the canonical trust value, keys in ascending order.
 func (t *Trust) String() string {
 	var items []string
-	var roots []int
-	for n := range t.Roots {
-		roots = append(roots, int(n))
-	}
-	sort.Ints(roots)
-	for _, n := range roots {
-		h := t.Roots[uint8(n)]
-		items = append(items, fmt.Sprintf("h%d:%s", n, hex.EncodeToString(h[:])))
-	}
-	var bad []int
-	for n := range t.Distrusted {
-		bad = append(bad, int(n))
-	}
-	sort.Ints(bad)
-	for _, n := range bad {
-		items = append(items, fmt.Sprintf("-s%d", n))
-	}
-	if t.ServerURL != "" {
-		items = append(items, "url="+t.ServerURL)
-	}
-	if t.Product != "" {
-		items = append(items, "product="+t.Product)
+	for _, n := range t.Numbers() {
+		items = append(items, fmt.Sprintf("k%d:%s", n, hex.EncodeToString(t.Keys[n])))
 	}
 	return strings.Join(items, ",")
 }
 
-// CheckCert verifies that at least one trusted root signed c and that its
-// key is not distrusted. A root signature counts only when the root key it
-// carries hashes to the build setting's entry for that root number.
-func (t *Trust) CheckCert(c *Cert) error {
-	if t.Distrusted[c.KeyNumber] || len(c.PublicKey) != PublicKeySize {
-		return &Error{Kind: Untrusted}
-	}
-	msg := signedMessage(domainCert, c.body())
-	for _, s := range c.Sigs {
-		if h, ok := t.Roots[s.Root]; ok && RootHash(s.PublicKey) == h && s.PublicKey.verify(msg, s.Sig) {
-			return nil
-		}
-	}
-	return &Error{Kind: Untrusted}
-}
-
 // CheckServerURL accepts an https origin with an optional path, or http on
-// a loopback host for development. (It parses by hand: the SDK imports no
+// a loopback host for development. (It parses by hand: protocol imports no
 // net/* package, not even net/url.)
 func CheckServerURL(s string) error {
 	bad := fmt.Errorf("server URL %q must be an https address such as https://activate.example.com", s)

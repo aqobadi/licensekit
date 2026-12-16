@@ -11,7 +11,7 @@ const (
 	Typo
 	UnsupportedFormat
 	Malformed    // a file or message that is not a well-formed protocol object
-	Untrusted    // no trusted root certified the signing key, or the key is distrusted
+	Untrusted    // signed by a publisher key this build does not trust
 	BadSignature // the signature does not verify
 	WrongProduct
 	WrongDevice

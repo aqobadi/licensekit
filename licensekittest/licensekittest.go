@@ -1,12 +1,14 @@
 // Package licensekittest is a throwaway Zurvan App Manager for an
-// application's tests. It makes licensekit.Open trust a fresh test root for
+// application's tests. It makes licensekit.Open trust a fresh test key for
 // one product, issues license keys, license files and renewal codes, and
-// serves the activation API, so tests never need real keys or a network.
+// serves the activation API (setup, moves, check-in, deactivation), so tests
+// never need real keys or a network.
 //
 // It works only inside `go test`.
 package licensekittest
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -40,11 +42,9 @@ type Issuer struct {
 	Product string
 	Now     func() time.Time // defaults to time.Now
 
-	productID   [16]byte
-	openProduct string
-	signing     *protocol.PrivateKey
-	cert        *protocol.Cert
-	trust       *protocol.Trust
+	productID [16]byte
+	signing   *protocol.PrivateKey
+	trust     *protocol.Trust
 
 	mu     sync.Mutex
 	keys   map[[32]byte]*sold
@@ -53,36 +53,31 @@ type Issuer struct {
 }
 
 type sold struct {
-	id    uint32
-	terms Terms
-	seat  *seat
+	id       uint32
+	terms    Terms
+	seat     *seat
+	ended    []*seat // computers the license moved away from or was released on
+	moved    bool    // licensekittest allows one move per license
+	canceled bool
 }
 
 type seat struct {
 	fingerprint [15]byte
 	source      byte
-	device      protocol.PublicKey
+	device      ed25519.PublicKey
 	seed        [32]byte
 	base, n     uint16
 }
 
-// New returns an Issuer and makes licensekit.Open trust it until the test
-// ends. Pass an empty product to test apps that get their identity from the
-// build. Tests that use the same product must not run in parallel.
+// New returns an Issuer for a product slug (such as "moro-ai") and makes
+// licensekit.Open trust it for that product until the test ends. Tests
+// that use the same product must not run in parallel.
 func New(t testing.TB, product string) *Issuer {
 	t.Helper()
 	if !testing.Testing() {
 		panic("licensekittest is only for tests")
 	}
-	registration := product
-	if product == "" {
-		product = "example-app"
-	}
 	pid, err := protocol.ProductID(product)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := protocol.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,32 +85,24 @@ func New(t testing.TB, product string) *Issuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := &Issuer{Product: product, Now: time.Now, productID: pid, openProduct: registration, signing: signing,
+	i := &Issuer{Product: product, Now: time.Now, productID: pid, signing: signing,
 		keys: map[[32]byte]*sold{}, nonces: map[[32]byte]bool{}, nextID: 0x10000}
-	i.cert = &protocol.Cert{KeyNumber: 1, PublicKey: signing.Public(), CreatedDay: 1}
-	if err := i.cert.Sign(1, root); err != nil {
-		t.Fatal(err)
-	}
-	i.trust = &protocol.Trust{Roots: map[uint8][32]byte{1: protocol.RootHash(root.Public())}, Distrusted: map[uint16]bool{}}
-	i.trust.Product = product
-	register(t, registration, i.trust)
+	i.trust = &protocol.Trust{Keys: map[uint8]protocol.PublicKey{1: signing.Public()}}
+	register(t, product, i.trust)
 	return i
 }
 
-// UseBuildSetting makes licensekit.Open trust a development Manager's build
-// value until the test ends. Use an empty product with the value from the
-// product page to test apps that get their identity from the build.
-func UseBuildSetting(t testing.TB, product, setting string) {
+// UsePublisherKeys makes licensekit.Open trust a development Manager's
+// publisher keys (the value in its publisher.go) for a product until the
+// test ends.
+func UsePublisherKeys(t testing.TB, product, value string) {
 	t.Helper()
 	if !testing.Testing() {
 		panic("licensekittest is only for tests")
 	}
-	trust, err := protocol.ParseTrust(setting)
+	trust, err := protocol.ParseTrust(value)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if product == "" && trust.Product == "" {
-		t.Fatal("use the build setting from the product page")
 	}
 	register(t, product, trust)
 }
@@ -141,7 +128,7 @@ func register(t testing.TB, product string, trust *protocol.Trust) {
 }
 
 // Open opens the product with a temporary state directory and a fixed
-// device ID unless opts sets them.
+// device ID unless opts sets them, and closes it when the test ends.
 func (i *Issuer) Open(t testing.TB, opts licensekit.Options) *licensekit.License {
 	t.Helper()
 	if opts.StateDir == "" {
@@ -150,11 +137,50 @@ func (i *Issuer) Open(t testing.TB, opts licensekit.Options) *licensekit.License
 	if opts.DeviceID == "" {
 		opts.DeviceID = "licensekittest-device"
 	}
-	l, err := licensekit.Open(i.openProduct, opts)
+	l, err := licensekit.Open(i.Product, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(l.Close)
 	return l
+}
+
+// Renew changes when the license of key expires, as staff renewing it
+// would. Computers pick it up at their next check-in, or with RenewalCode.
+func (i *Issuer) Renew(licenseKey string, expires time.Time) error {
+	s, err := i.sold(licenseKey)
+	if err == nil {
+		i.mu.Lock()
+		s.terms.Expires = expires
+		i.mu.Unlock()
+	}
+	return err
+}
+
+// Cancel cancels the license of key: it can't be set up or renewed again,
+// and computers learn it at their next check-in.
+func (i *Issuer) Cancel(licenseKey string) error {
+	s, err := i.sold(licenseKey)
+	if err == nil {
+		i.mu.Lock()
+		s.canceled = true
+		i.mu.Unlock()
+	}
+	return err
+}
+
+func (i *Issuer) sold(licenseKey string) (*sold, error) {
+	k, err := protocol.ParseLicenseKey(licenseKey)
+	if err != nil {
+		return nil, err
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	s := i.keys[k.Hash()]
+	if s == nil {
+		return nil, errors.New("licensekittest: unknown license key")
+	}
+	return s, nil
 }
 
 // NewKey sells a license and returns its license key.
@@ -197,7 +223,7 @@ func (i *Issuer) LicenseFile(requestFile []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	lic, code := i.setup(q)
+	lic, code := i.setup(q, false)
 	if code != "" {
 		return nil, errors.New(code)
 	}
@@ -228,36 +254,75 @@ func (i *Issuer) RenewalCode(licenseKey string, expires time.Time) (string, erro
 
 // setup assigns the key's seat to the requesting computer and signs its
 // license. It returns an API error code on failure.
-func (i *Issuer) setup(q *protocol.Request) ([]byte, string) {
+func (i *Issuer) setup(q *protocol.Request, move bool) ([]byte, string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	s := i.keys[q.KeyHash]
 	if s == nil || q.ProductID != i.productID {
 		return nil, protocol.ErrInvalidKey
 	}
+	if s.canceled {
+		return nil, protocol.ErrCanceled
+	}
 	today := uint16(protocol.DayOf(i.Now()))
 	if s.seat != nil && s.seat.fingerprint != q.Fingerprint {
-		return nil, protocol.ErrInUse
+		switch {
+		case !move:
+			return nil, protocol.ErrInUse
+		case s.moved:
+			return nil, protocol.ErrMovesExhausted
+		}
+		s.moved = true
+		s.ended = append(s.ended, s.seat)
+		s.seat = nil
 	}
 	if s.seat == nil {
 		s.seat = &seat{fingerprint: q.Fingerprint, base: today, n: protocol.ChainLength(today)}
 		rand.Read(s.seat.seed[:])
 	}
 	s.seat.source, s.seat.device = q.Source, q.DeviceKey
+	return i.sign(s)
+}
+
+// sign signs the license of a sold key for its current seat. Callers hold i.mu.
+func (i *Issuer) sign(s *sold) ([]byte, string) {
 	features := append([]string(nil), s.terms.Features...)
 	sort.Strings(features)
-	l := &protocol.License{ProductID: i.productID, Fingerprint: q.Fingerprint, Source: q.Source, DeviceKey: q.DeviceKey, ID: s.id,
-		IssuedDay: today, Entitlements: features}
+	l := &protocol.License{ProductID: i.productID, Fingerprint: s.seat.fingerprint, Source: s.seat.source, DeviceKey: s.seat.device,
+		ID: s.id, IssuedDay: uint16(protocol.DayOf(i.Now())), Entitlements: features}
 	if !s.terms.Expires.IsZero() {
 		l.ExpiryDay = uint16(max(protocol.DayOf(s.terms.Expires), int64(s.seat.base)))
 		l.ChainBase, l.ChainLength = s.seat.base, s.seat.n
 		l.Lock = l.Chain().Lock(s.seat.seed, s.seat.n)
 	}
-	data, err := l.Sign(i.cert, i.signing)
+	data, err := l.Sign(1, i.signing)
 	if err != nil {
 		return nil, protocol.ErrUnavailable
 	}
 	return data, ""
+}
+
+// checkIn answers a check-in with the seat's current license.
+func (i *Issuer) checkIn(m *protocol.SeatMessage) ([]byte, string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for _, s := range i.keys {
+		if s.id != m.LicenseID || m.ProductID != i.productID {
+			continue
+		}
+		if s.seat != nil && s.seat.fingerprint == m.Fingerprint && s.seat.device.Equal(m.DeviceKey) {
+			if s.canceled {
+				return nil, protocol.ErrCanceled
+			}
+			return i.sign(s)
+		}
+		for _, e := range s.ended {
+			if e.fingerprint == m.Fingerprint && e.device.Equal(m.DeviceKey) {
+				return nil, protocol.ErrMoved
+			}
+		}
+	}
+	return nil, protocol.ErrNotSetUp
 }
 
 // Server serves the activation API until the test ends and returns its
@@ -304,12 +369,30 @@ func (i *Issuer) Server(t testing.TB) string {
 			fail(w, protocol.ErrChallenge)
 			return
 		}
-		lic, code := i.setup(q)
+		lic, code := i.setup(q, in.Move)
 		if code != "" {
 			fail(w, code)
 			return
 		}
 		reply(w, http.StatusOK, protocol.SetupResponse{License: lic})
+	})
+	mux.HandleFunc("POST "+protocol.PathCheckIn, func(w http.ResponseWriter, r *http.Request) {
+		var in protocol.CheckInRequest
+		if json.NewDecoder(r.Body).Decode(&in) != nil {
+			fail(w, protocol.ErrBadRequest)
+			return
+		}
+		m, err := protocol.ParseCheckIn(in.CheckIn)
+		if err != nil || !useNonce(m.Nonce) {
+			fail(w, protocol.ErrChallenge)
+			return
+		}
+		lic, code := i.checkIn(m)
+		if code != "" {
+			fail(w, code)
+			return
+		}
+		reply(w, http.StatusOK, protocol.CheckInResponse{License: lic})
 	})
 	mux.HandleFunc("POST "+protocol.PathRelease, func(w http.ResponseWriter, r *http.Request) {
 		var in protocol.ReleaseRequest
@@ -330,6 +413,7 @@ func (i *Issuer) Server(t testing.TB) string {
 			}
 		}
 		if found != nil {
+			found.ended = append(found.ended, found.seat)
 			found.seat = nil
 		}
 		i.mu.Unlock()
@@ -337,7 +421,7 @@ func (i *Issuer) Server(t testing.TB) string {
 			fail(w, protocol.ErrNotSetUp)
 			return
 		}
-		receipt, err := q.Receipt(i.cert, i.signing)
+		receipt, err := q.Receipt(1, i.signing)
 		if err != nil {
 			fail(w, protocol.ErrUnavailable)
 			return

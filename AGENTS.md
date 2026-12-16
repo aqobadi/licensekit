@@ -10,8 +10,7 @@ API in [API.md](API.md).
 messages:
 
 - private keys, seeds, passphrases, tokens, passwords or `.age`, `.pem`, `.key`, `.env` files;
-- the build setting or `zurvan_license.go` of a real Manager, or real license keys, renewal codes,
-  license or request files;
+- a real Manager's activation address, or real license keys, renewal codes, license or request files;
 - customer, staff or company data: names, email addresses, domains, host names, server addresses;
 - links to private repositories, internal documents or internal tickets;
 - compiled binaries, databases, backups or logs.
@@ -20,9 +19,9 @@ Use `example.com`, `example-app` and the published test vectors instead. `make p
 the publishing workflow) rejects the patterns it can recognize; it can't recognize everything, so check
 each change yourself.
 
-The design needs no secrets in this repository: apps receive only public root keys, compiled in
-through the generated `zurvan_license.go` or `-ldflags` (see README), and private keys never leave
-Zurvan App Manager.
+The one real value this repository carries is `publisher.go`: the publisher's **public** keys, as
+Zurvan App Manager writes it (owner decision, 2026-12-14). Public keys only verify; private keys never
+leave the Manager. Apps pass the activation address in their own code.
 
 ## How changes arrive
 
@@ -32,13 +31,14 @@ security problems privately (see [SECURITY.md](SECURITY.md)).
 
 ## Engineering rules
 
-- The core package and `protocol` never import `net` or `net/*`; only `online` and `licenseui` may.
+- `protocol` never imports `net` or `net/*` and does no I/O. `licensekit` uses `net/http` only when the
+  app passes a `ServerURL`.
 - `protocol` is the only implementation of the formats. A change to a signed format needs a new format
   byte and updates to PROTOCOL.md, `spec/verify.py` and the test vectors together.
-- Trust is compiled in: `SetBuild` from a package initializer (checked on the call stack, before the
-  first `Open`, one value) or `-ldflags`, which takes precedence. Never add a runtime way (environment,
-  file, network, UI) to add or replace trusted keys.
-- The computer name sent at online setup is display-only. Never let it decide anything, never put it in
-  a signed message, and send it only when the challenge says the server accepts it.
+- Trust is compiled in: `publisher.go`, or `-ldflags -X …/licensekit.publisher=…` for development
+  builds. Never add a runtime way (environment, file, network, UI) to add or replace trusted keys.
+- A check-in may only bring a license that ends no earlier; it never revokes or shortens one.
+- The computer name sent at online setup is display-only. Never let it decide anything or put it in a
+  signed message.
 - `go vet ./...`, `go test ./...` and `python3 -I spec/verify.py vectors` must pass. Every change updates
   [CHANGELOG.md](CHANGELOG.md).
