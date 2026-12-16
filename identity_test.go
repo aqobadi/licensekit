@@ -1,11 +1,10 @@
 package licensekit
 
 import (
-	"encoding/hex"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/aqobadi/licensekit/protocol"
 )
@@ -41,42 +40,33 @@ func TestNativeIdentity(t *testing.T) {
 	}
 }
 
-func TestOpenWithoutPublisherKeys(t *testing.T) {
-	_, err := Open("unconfigured-app", Options{DeviceID: "device-0001", StateDir: t.TempDir()})
-	var e *Error
-	if !errors.As(err, &e) || e.Kind != NotConfigured || e.Message == "" || !strings.Contains(err.Error(), "publisher.go") {
-		t.Fatalf("got %v", err)
-	}
-	for _, bad := range []string{"", "Bad Name", "ab"} {
-		if _, err := Open(bad, Options{}); !errors.As(err, &e) || e.Kind != BadProduct {
-			t.Fatalf("%q: got %v", bad, err)
-		}
-	}
-}
-
-// The publisher keys compiled into the package (or set with -ldflags) are
-// the only trust outside licensekittest.
-func TestCompiledPublisherKeys(t *testing.T) {
-	previous, parsed := publisher, compiledTrust
-	t.Cleanup(func() { publisher, compiledTrust = previous, parsed })
-	reparse := func(v string) {
-		publisher = v
-		compiledTrust = sync.OnceValues(func() (*protocol.Trust, error) { return parseCompiled() })
-	}
-	opts := Options{DeviceID: "device-0001", StateDir: t.TempDir()}
-	// A v3 build setting is refused.
-	reparse("h1:6f35550ae5964d0ac1466a957f524e7de3d7fc86bfa3a8c1e132d6c7b5ced893,product=example-app")
-	var e *Error
-	if _, err := Open("example-app", opts); !errors.As(err, &e) || e.Kind != NotConfigured {
-		t.Fatalf("v3 build setting: %v", err)
-	}
+// Open refuses a configuration it can't use, and names the field.
+func TestOpenConfig(t *testing.T) {
 	k, _ := protocol.GenerateKey()
-	reparse(" k3:" + hex.EncodeToString(k.Public()) + " ")
-	l, err := Open("example-app", opts)
+	good := Config{Product: "example-app", Key: protocol.KeyOf(k.Public()).String(), ServerURL: "https://activate.example.com",
+		DeviceID: "device-0001", StateDir: t.TempDir()}
+	l, err := open(good, func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.trust.Keys) != 1 || !l.trust.Keys[3].Equal(k.Public()) {
-		t.Fatalf("trusted %v", l.trust.Numbers())
+	if l.server != "https://activate.example.com" || l.key != protocol.KeyOf(k.Public()) {
+		t.Fatalf("%+v", l)
+	}
+	for field, change := range map[string]func(*Config){
+		"Config.Product":    func(c *Config) { c.Product = "" },
+		"Config.Product ":   func(c *Config) { c.Product = "Bad Name" },
+		"Config.Key":        func(c *Config) { c.Key = "" },
+		"Config.Key ":       func(c *Config) { c.Key = c.Key[:20] },
+		"Config.Key  ":      func(c *Config) { c.Key = "k1:" + strings.Repeat("ab", 1984) },
+		"Config.ServerURL":  func(c *Config) { c.ServerURL = "" },
+		"Config.ServerURL ": func(c *Config) { c.ServerURL = "http://activate.example.com" },
+	} {
+		c := good
+		change(&c)
+		_, err := open(c, time.Now)
+		var e *Error
+		if !errors.As(err, &e) || e.Kind != NotConfigured || e.Message == "" || !strings.Contains(err.Error(), strings.TrimSpace(field)) {
+			t.Errorf("%s: got %v", field, err)
+		}
 	}
 }

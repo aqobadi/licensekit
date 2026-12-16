@@ -57,11 +57,9 @@ func signedMessage(domain string, body []byte) []byte {
 	return append([]byte(domain), body...)
 }
 
-// Armor labels of the text files apps and the Manager exchange (spec §9).
-const (
-	LabelLicense = "ZURVAN LICENSE"
-	LabelRequest = "ZURVAN LICENSE REQUEST"
-)
+// LabelLicense is the armor label of the license file an app saves (spec
+// §7). Apps send it to the Manager to prove their license for updates.
+const LabelLicense = "ZURVAN LICENSE"
 
 // Armor returns data as a text block that survives email and chat: optional
 // '#' comment lines, then Base64 between BEGIN and END lines.
@@ -113,7 +111,7 @@ func Unarmor(text, label string) ([]byte, error) {
 }
 
 // WorkBits returns the number of leading zero bits of the proof-of-work
-// hash for a challenge nonce and a counter the client chose (spec §10.2).
+// hash for a challenge nonce and a counter the client chose (spec §9.2).
 func WorkBits(nonce [32]byte, counter uint64) int {
 	h := sha256.Sum256(put64(append([]byte("ZURVAN/POW/1\x00"), nonce[:]...), counter))
 	n := 0

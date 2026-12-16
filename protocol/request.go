@@ -5,19 +5,15 @@ import (
 	"errors"
 )
 
-// Format bytes of the messages between apps and the Manager (spec §8).
+// Format bytes of the messages apps send the Manager (spec §8).
 const (
-	FormatRequest byte = 0x57
-	FormatRelease byte = 0x58
-	FormatReceipt byte = 0x59
-	FormatCheckIn byte = 0x5A
+	FormatRequest byte = 0x5B
+	FormatCheckIn byte = 0x5C
 )
 
 const (
-	domainRequest  = "ZURVAN/REQUEST/4\x00"
-	domainRelease  = "ZURVAN/RELEASE/4\x00"
-	domainCheckIn  = "ZURVAN/CHECKIN/4\x00"
-	domainReleased = "ZURVAN/RELEASED/4\x00"
+	domainRequest = "ZURVAN/REQUEST/5\x00"
+	domainCheckIn = "ZURVAN/CHECKIN/5\x00"
 )
 
 // DeviceSeedSize is the size of a device key seed (Ed25519).
@@ -27,8 +23,7 @@ const DeviceSeedSize = ed25519.SeedSize
 // comes from this installation now, and a later forgery gains nothing.
 
 // Request asks the Manager for a license for this computer (spec §8.1). The
-// app signs it with its device key. Online setup carries the server's
-// challenge nonce; a request file carries a zero nonce.
+// app signs it with its device key and the server's challenge nonce.
 type Request struct {
 	ProductID   [16]byte
 	Fingerprint [15]byte
@@ -76,11 +71,9 @@ func ParseRequest(data []byte) (*Request, error) {
 	return q, nil
 }
 
-// SeatMessage is a device-signed message about an installed license: a
-// check-in (spec §8.2) or a release (§8.3). Only the installation holding
-// the license's device key can make one.
-type SeatMessage struct {
-	Format      byte // FormatCheckIn or FormatRelease
+// CheckIn asks the Manager for this computer's current license (spec §8.2).
+// Only the installation holding the license's device key can make one.
+type CheckIn struct {
 	ProductID   [16]byte
 	Fingerprint [15]byte
 	LicenseID   uint32
@@ -88,43 +81,27 @@ type SeatMessage struct {
 	Nonce       [32]byte
 }
 
-func seatDomain(format byte) (string, bool) {
-	switch format {
-	case FormatCheckIn:
-		return domainCheckIn, true
-	case FormatRelease:
-		return domainRelease, true
-	}
-	return "", false
-}
-
-func (m *SeatMessage) body() []byte {
-	b := append([]byte{m.Format}, m.ProductID[:]...)
+func (m *CheckIn) body() []byte {
+	b := append([]byte{FormatCheckIn}, m.ProductID[:]...)
 	b = put24(append(b, m.Fingerprint[:]...), m.LicenseID)
 	return append(append(b, m.DeviceKey...), m.Nonce[:]...)
 }
 
-// Sign returns the signed message bytes.
-func (m *SeatMessage) Sign(device ed25519.PrivateKey) ([]byte, error) {
-	domain, ok := seatDomain(m.Format)
-	if !ok || m.LicenseID == 0 || m.LicenseID > MaxLicenseID {
-		return nil, errors.New("protocol: invalid seat message")
+// Sign returns the signed check-in bytes.
+func (m *CheckIn) Sign(device ed25519.PrivateKey) ([]byte, error) {
+	if m.LicenseID == 0 || m.LicenseID > MaxLicenseID {
+		return nil, errors.New("protocol: invalid check-in")
 	}
-	return deviceSign(device, m.DeviceKey, domain, m.body())
+	return deviceSign(device, m.DeviceKey, domainCheckIn, m.body())
 }
 
 // ParseCheckIn decodes a check-in and verifies the device signature.
-func ParseCheckIn(data []byte) (*SeatMessage, error) { return parseSeatMessage(FormatCheckIn, data) }
-
-// ParseRelease decodes a release and verifies the device signature.
-func ParseRelease(data []byte) (*SeatMessage, error) { return parseSeatMessage(FormatRelease, data) }
-
-func parseSeatMessage(format byte, data []byte) (*SeatMessage, error) {
+func ParseCheckIn(data []byte) (*CheckIn, error) {
 	r := newReader(data)
-	if r.u8() != format {
+	if r.u8() != FormatCheckIn {
 		return nil, &Error{Kind: UnsupportedFormat}
 	}
-	m := &SeatMessage{Format: format}
+	m := &CheckIn{}
 	copy(m.ProductID[:], r.take(16))
 	copy(m.Fingerprint[:], r.take(15))
 	m.LicenseID = r.u24()
@@ -135,51 +112,10 @@ func parseSeatMessage(format byte, data []byte) (*SeatMessage, error) {
 	if !r.done() || m.LicenseID == 0 {
 		return nil, malformed()
 	}
-	domain, _ := seatDomain(format)
-	if !ed25519.Verify(m.DeviceKey, signedMessage(domain, data[:n]), sig) {
+	if !ed25519.Verify(m.DeviceKey, signedMessage(domainCheckIn, data[:n]), sig) {
 		return nil, &Error{Kind: BadSignature}
 	}
 	return m, nil
-}
-
-func (m *SeatMessage) receiptMessage() []byte {
-	b := append([]byte(domainReleased), m.ProductID[:]...)
-	b = put24(append(b, m.Fingerprint[:]...), m.LicenseID)
-	return append(b, m.Nonce[:]...)
-}
-
-// Receipt is the Manager's signed confirmation that it freed the seat of
-// this release (spec §8.4).
-func (m *SeatMessage) Receipt(key uint8, priv *PrivateKey) ([]byte, error) {
-	if m.Format != FormatRelease || key == 0 || priv == nil {
-		return nil, errors.New("protocol: a receipt answers a release")
-	}
-	sig, err := priv.sign(m.receiptMessage())
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte{FormatReceipt, key}, sig...), nil
-}
-
-// CheckReceipt verifies a receipt for this release against the build's trust.
-func (m *SeatMessage) CheckReceipt(t *Trust, receipt []byte) error {
-	r := newReader(receipt)
-	if r.u8() != FormatReceipt {
-		return &Error{Kind: UnsupportedFormat}
-	}
-	key := r.u8()
-	sig := r.take(SignatureSize)
-	if !r.done() || m.Format != FormatRelease {
-		return malformed()
-	}
-	pub, err := t.Key(key)
-	if err != nil {
-		return err
-	}
-	if !pub.verify(m.receiptMessage(), sig) {
-		return &Error{Kind: BadSignature}
-	}
-	return nil
 }
 
 // deviceSign signs body with the device key after checking it matches pub.

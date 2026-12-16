@@ -9,7 +9,7 @@ import (
 // The protocol package must never be able to make network requests or do
 // I/O beyond the standard library's cryptography: no package in its
 // dependency graph may be net or net/*, on any supported OS. (The SDK's
-// network code is in online.go and runs only with a ServerURL.)
+// network code is in online.go.)
 func TestNoNetworkDependencies(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go tool not available")

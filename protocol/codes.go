@@ -5,7 +5,7 @@ import (
 	"crypto/subtle"
 )
 
-// LicenseKey is the 96-bit secret of a license key (spec §5.1).
+// LicenseKey is the 96-bit secret of a license key (spec §5).
 type LicenseKey [12]byte
 
 // String returns the grouped 24-character license key.
@@ -14,8 +14,8 @@ func (k LicenseKey) String() string {
 	return Group(encode(b))
 }
 
-// Hash is the value the Manager stores and request files carry instead of
-// the key itself.
+// Hash is the value the Manager stores and requests carry instead of the
+// key itself.
 func (k LicenseKey) Hash() [32]byte {
 	return sha256.Sum256(append([]byte("ZURVAN/LICENSE-KEY/1\x00"), k[:]...))
 }
@@ -23,53 +23,18 @@ func (k LicenseKey) Hash() [32]byte {
 // HashEqual compares two key hashes in constant time.
 func HashEqual(a, b [32]byte) bool { return subtle.ConstantTimeCompare(a[:], b[:]) == 1 }
 
-// Renewal is a decoded renewal code (spec §5.2): it moves the expiry of the
-// license it belongs to to ChainBase + Step.
-type Renewal struct {
-	Step  uint16
-	Value ChainValue
-}
-
-// String returns the grouped 24-character renewal code.
-func (r Renewal) String() string {
-	b := []byte{FormatRenewal, byte(r.Step >> 8), byte(r.Step)}
-	b = appendCRC(append(b, r.Value[:]...))
-	return Group(encode(b))
-}
-
-// Code is a decoded typed code: exactly one of Key or Renewal is set.
-type Code struct {
-	Key     *LicenseKey
-	Renewal *Renewal
-}
-
-// ParseCode decodes a license key or a renewal code (spec §4–5).
-func ParseCode(input string) (Code, error) {
-	b, err := decodeCode(input)
-	if err != nil {
-		return Code{}, err
-	}
-	if b[0] == FormatLicenseKey {
-		var k LicenseKey
-		copy(k[:], b[1:13])
-		return Code{Key: &k}, nil
-	}
-	r := Renewal{Step: uint16(b[1])<<8 | uint16(b[2])}
-	copy(r.Value[:], b[3:13])
-	if r.Step == 0 {
-		return Code{}, &Error{Kind: Malformed}
-	}
-	return Code{Renewal: &r}, nil
-}
-
-// ParseLicenseKey decodes a license key and rejects every other input.
+// ParseLicenseKey decodes a license key typed by a customer (spec §4–5).
+// Anything else with a valid typo check, such as a renewal code from an
+// older version, is UnsupportedFormat.
 func ParseLicenseKey(input string) (LicenseKey, error) {
-	c, err := ParseCode(input)
+	b, err := decodeCode(input)
 	if err != nil {
 		return LicenseKey{}, err
 	}
-	if c.Key == nil {
+	if b[0] != FormatLicenseKey {
 		return LicenseKey{}, &Error{Kind: UnsupportedFormat}
 	}
-	return *c.Key, nil
+	var k LicenseKey
+	copy(k[:], b[1:13])
+	return k, nil
 }

@@ -1,21 +1,20 @@
 # LicenseKit
 
-**License checks for Go apps sold through Zurvan App Manager.** Customers enter a short key once;
-after that the app works offline and picks up renewals by itself whenever it is online.
+**License checks for Go apps sold through Zurvan App Manager.** Customers enter a short key once; the
+app activates online, works offline afterwards and picks up renewals by itself whenever it is online.
 
 - Standard library only · Go 1.27.5+ · Linux, macOS and Windows
-- Nothing to configure: the publisher's public keys come with LicenseKit
+- One block of code from the product's page: no files, build flags or settings
 - Quantum-safe signatures (Ed25519 + ML-DSA-65)
-- A ready-made License page for web apps, and a test issuer for your tests
+- A ready-made License page for web apps, and a test server for your tests
 
 ## What your customers do
 
 | When | They |
 |---|---|
-| They buy | Type the license key, such as `47E6-R5Q1-6VC8-KBJT-3YHP-XCK0`. The app activates online. |
-| They renew | Nothing, if the computer is online: the app checks in once a day. Offline: type a renewal code. |
-| They have no internet | Save a request file, open the vendor's activation page on any device, and open the license file they get. |
-| They change computers | Enter the key on the new computer and choose **Move to this computer** (once a year), or deactivate the old one first. |
+| They buy | Type the license key, such as `47E6-R5Q1-6VC8-KBJT-3YHP-XCK0`. The app activates online (once). |
+| They renew | Nothing. The app checks in once a day when it is online and picks up the new date. |
+| They change computers | Type the same key on the new computer and choose **Move to this computer** (once a year). |
 | They run the app several times | Each installation has its own license key, with its own term. |
 
 ## Add it to your app
@@ -26,22 +25,25 @@ after that the app works offline and picks up renewals by itself whenever it is 
 go get github.com/aqobadi/licensekit@latest
 ```
 
-### 2. Open the license at startup
+### 2. Paste the block from the product's page
+
+Every product page in Zurvan App Manager shows this block, filled in. Paste it where the app starts:
 
 ```go
-lic, err := licensekit.Open("moro-ai", licensekit.Options{ServerURL: "https://activate.example.com"})
+lic, err := licensekit.Open(licensekit.Config{
+    Product:   "moro-ai",
+    Key:       "zk1-7M2QK4…",                     // the product's key
+    ServerURL: "https://activate.example.com",   // the Manager's activation address
+})
 if err != nil {
     log.Fatal(err) // *licensekit.Error: show err.Message to the user
 }
 defer lic.Close()
 ```
 
-- `"moro-ai"` is your product's slug, shown on its page in Zurvan App Manager.
-- `ServerURL` is your Manager's activation address (the same page shows the whole line). Leave it out and
-  the app never goes online: customers then use license files and renewal codes only.
-
-Keep `lic` for the life of the process; it is safe to share between goroutines. With a `ServerURL` it
-checks in once a day in the background to pick up renewals; `Close` stops that.
+That is the whole setup. The key is the product's public key: it decides which licenses the app
+accepts, so it lives in the app's source, never in a file or an environment variable. Keep `lic` for
+the life of the process; it is safe to share between goroutines.
 
 ### 3. Add the License page
 
@@ -53,7 +55,7 @@ mux.Handle("/settings/license/",
     http.StripPrefix("/settings/license", requireAdmin(page)))
 ```
 
-No web UI? Use `lic.Enter`, `lic.MoveHere`, `lic.RequestFile` and `lic.Deactivate`
+No web UI? Call `lic.Activate(ctx, key)`, and `lic.MoveHere(ctx, key)` when it returns `KeyInUse`
 ([INTEGRATION.md §4](INTEGRATION.md#4-add-the-license-page)).
 
 ### 4. Check the license where work runs
@@ -74,10 +76,10 @@ if lic.Has("export") {
 |---|---|
 | `Active` | Full access. Remind about renewal when `!Perpetual && DaysLeft <= 30` (the License page does). |
 | `NotActivated` | Send an administrator to the License page. |
-| `Expired` | Block licensed work; keep data readable and exportable. A check-in or a renewal code restores access. |
+| `Expired` | Block licensed work; keep data readable and exportable. A renewal arrives at the next check-in. |
 | `WrongDevice` | The saved license is for another computer: activate this one with the license key. |
 | `ClockProblem` | Ask the user to correct the date and time. |
-| `Invalid` | This build no longer trusts the saved license: activate again with the license key. |
+| `Invalid` | The saved license isn't signed by the key in this build: activate again with the license key. |
 
 `Status().Moved` and `Status().Canceled` say the license moved to another computer or was canceled; it
 keeps working here until `Expires`.
@@ -87,10 +89,9 @@ keeps working here until `Expires`.
 ### 5. Test without real keys
 
 ```go
-iss := licensekittest.New(t, "moro-ai")
-lic := iss.Open(t, licensekit.Options{ServerURL: iss.Server(t)})
-key := iss.NewKey(licensekittest.Terms{Features: []string{"export"}})
-err := lic.Enter(t.Context(), key) // activates against a throwaway server
+iss := licensekittest.New(t, "moro-ai")       // a throwaway product key and server
+lic := iss.Open(t, licensekit.Config{})       // a new installation
+err := lic.Activate(t.Context(), iss.NewKey(licensekittest.Terms{Features: []string{"export"}}))
 ```
 
 That's it. Full walkthrough: [INTEGRATION.md](INTEGRATION.md). To hand the work to a coding agent:
@@ -98,17 +99,14 @@ That's it. Full walkthrough: [INTEGRATION.md](INTEGRATION.md). To hand the work 
 
 ## Good to know
 
-- **Storage:** per OS user by default. Servers and installers set `Options.StateDir`.
+- **Internet:** needed once, to activate. After that the app works offline; it checks in once a day when
+  it can, over HTTPS to the activation address only.
+- **Storage:** per OS user by default. Servers and installers set `Config.StateDir`.
 - **Containers:** the image's machine ID is refused (`DeviceUnavailable`). Set a stable, unique
-  `Options.DeviceID` (8–256 bytes) and keep it and `StateDir` on a persistent volume.
-- **Computer name:** at online setup the app tells the Manager a name for the computer (the host name,
-  or `Options.ComputerName`), so the vendor sees which installation holds which license. It is shown to
-  staff only; `Options.HideComputerName` sends none.
-- **Server address:** `LICENSEKIT_SERVER_URL` overrides `Options.ServerURL`. A fake server can only fail;
-  it can't produce a license your build accepts.
-- **Trust:** `publisher.go` in this module lists the publisher's public keys. Nothing at run time can
-  change them. A development build can trust a development Manager instead with
-  `-ldflags "-X github.com/aqobadi/licensekit.publisher=<value>"` (Settings → Signing shows the value).
+  `Config.DeviceID` (8–256 bytes) and keep it and `StateDir` on a persistent volume.
+- **Computer name:** at activation the app tells the Manager a name for the computer (the host name, or
+  `Config.ComputerName`), so the vendor sees which installation holds which license. Staff see it; it
+  decides nothing.
 - **Security:** each license is bound to one product and one computer and carries a quantum-safe
   signature. Like all offline licensing, it can't stop someone who patches your binary
   ([SECURITY.md](SECURITY.md)).

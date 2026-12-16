@@ -13,10 +13,9 @@ import (
 	"github.com/aqobadi/licensekit/protocol"
 )
 
-// Files in the state directory (spec §11).
+// Files in the state directory (spec §7).
 const (
 	licenseFile   = "license"    // the armored license
-	renewalFile   = "renewal"    // the latest applied renewal code
 	deviceKeyFile = "device.key" // this installation's Ed25519 key seed (hex, 32 bytes)
 	clockFile     = "clock"      // the clock high-water mark
 	checkInFile   = "checkin"    // the last check-in: "<unix> <license id> <result>"
@@ -42,7 +41,7 @@ func defaultStateDir(product string) (string, error) {
 		}
 	}
 	if base == "" || !filepath.IsAbs(base) {
-		return "", errors.New("no per-user application data directory; set Options.StateDir")
+		return "", errors.New("no per-user application data directory; set Config.StateDir")
 	}
 	return filepath.Join(base, "licensekit", product), nil
 }
@@ -88,8 +87,7 @@ func writeAtomic(path string, data []byte) error {
 }
 
 // maxStateFile bounds every state file read. The license file is the
-// largest: a hybrid-signed license is about 25 KB armored and at most
-// protocol.MaxInputBytes.
+// largest: about 7.5 KB armored, at most protocol.MaxInputBytes.
 const maxStateFile = protocol.MaxInputBytes
 
 // readSmall reads a small regular file. Symlinks, FIFOs and devices are

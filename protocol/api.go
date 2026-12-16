@@ -5,15 +5,14 @@ import (
 	"unicode"
 )
 
-// The activation API (spec §10): JSON over HTTPS, POST only. []byte fields
+// The activation API (spec §9): JSON over HTTPS, POST only. []byte fields
 // are Base64 in JSON.
 const (
 	PathChallenge = "/api/v1/challenge"
 	PathSetup     = "/api/v1/setup"
-	PathRelease   = "/api/v1/deactivate"
 	PathCheckIn   = "/api/v1/checkin"
 	// MaxAPIBody bounds request bodies; responses carry a license of
-	// about 3.5 KB.
+	// about 5.5 KB.
 	MaxAPIBody = 16 << 10
 )
 
@@ -35,7 +34,7 @@ type SetupRequest struct {
 	// only show it.
 	ComputerName string `json:"computer_name,omitempty"`
 	// Move asks the server to move the license here from the computer it is
-	// set up on (spec §10.1). Without it such a setup returns ErrInUse.
+	// set up on (spec §9.1). Without it such a setup returns ErrInUse.
 	Move bool `json:"move,omitempty"`
 }
 
@@ -85,18 +84,6 @@ type CheckInResponse struct {
 	License []byte `json:"license"`
 }
 
-// ReleaseRequest frees a seat. Release is a signed Release whose Nonce is
-// the challenge nonce.
-type ReleaseRequest struct {
-	Release []byte `json:"release"`
-	Counter uint64 `json:"counter"`
-}
-
-// ReleaseResponse carries the signed receipt.
-type ReleaseResponse struct {
-	Receipt []byte `json:"receipt"`
-}
-
 // APIError is the body of every non-200 response.
 type APIError struct {
 	Code    string `json:"error"`
@@ -112,7 +99,7 @@ const (
 	ErrMoved          = "moved"            // check-in: the license now belongs to another computer
 	ErrExpired        = "license_expired"  // renew first
 	ErrCanceled       = "license_canceled" // the vendor canceled the license
-	ErrNotSetUp       = "not_set_up"       // deactivate or check-in: this computer holds no seat
+	ErrNotSetUp       = "not_set_up"       // check-in: this computer holds no seat
 	ErrChallenge      = "bad_challenge"    // unknown, used or expired nonce, or too little work
 	ErrRateLimited    = "rate_limited"
 	ErrUnavailable    = "unavailable" // the Manager cannot sign right now

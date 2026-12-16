@@ -1,16 +1,19 @@
 // Package licensekit checks Zurvan App Manager licenses inside an application.
 //
-//	lic, err := licensekit.Open("moro-ai", licensekit.Options{ServerURL: "https://activate.example.com"})
+// Paste the block from the product's page in Zurvan App Manager:
 //
-// Status and Has enforce the license; Enter takes what a customer types or
-// pastes (a license key, a renewal code or a license file); Handler is a
-// ready-made License page for web apps. The publisher's public keys are
-// compiled into this package (publisher.go), never read from files, the
-// environment or the network.
+//	lic, err := licensekit.Open(licensekit.Config{
+//		Product:   "moro-ai",
+//		Key:       "zk1-…",
+//		ServerURL: "https://activate.example.com",
+//	})
 //
-// With a ServerURL the app activates online with a license key and checks in
-// once a day in the background to pick up renewals. Without one it makes no
-// network request and works with license files and renewal codes only.
+// The customer enters a license key once (Activate, or the ready-made
+// License page from Handler); the app works offline afterwards and checks
+// in once a day when it is online to pick up renewals. Status and Has
+// enforce the license. The product key in the block is the only trust: it
+// is written in the app's source, never read from files, the environment or
+// the network.
 package licensekit
 
 import (
@@ -25,13 +28,25 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/aqobadi/licensekit/protocol"
 )
 
-// Options configures Open. The zero value is the recommended default.
-type Options struct {
+// Config configures Open. Product, Key and ServerURL come from the
+// product's page in Zurvan App Manager; the rest is optional.
+type Config struct {
+	// Product is the product's slug, for example "moro-ai".
+	Product string
+
+	// Key is the product's key, "zk1-" and 52 characters. Licenses are
+	// accepted only if this product key signed them.
+	Key string
+
+	// ServerURL is the Manager's activation address, for example
+	// "https://activate.example.com". A wrong server can only fail, never
+	// grant a license.
+	ServerURL string
+
 	// StateDir overrides where the license is saved. The default is the
 	// per-user application data directory:
 	//   Linux   $XDG_DATA_HOME or ~/.local/share  /licensekit/<product>
@@ -46,21 +61,11 @@ type Options struct {
 	// license.
 	DeviceID string
 
-	// ServerURL is the activation server: the Manager's activation address,
-	// for example "https://activate.example.com". The LICENSEKIT_SERVER_URL
-	// environment variable overrides it. It is safe to change: a wrong
-	// server can only fail, never grant a license. Empty means offline only:
-	// no network request is ever made.
-	ServerURL string
-
-	// ComputerName is how this computer or installation appears to staff in
-	// Zurvan App Manager after online setup, for example the name an
-	// administrator gave this installation. Empty sends the host name. It
-	// is not verified and only helps staff tell installations apart.
+	// ComputerName is how this installation appears to staff in Zurvan App
+	// Manager, for example the name an administrator gave it. Empty sends
+	// the host name. It is not verified and only helps staff tell
+	// installations apart.
 	ComputerName string
-
-	// HideComputerName sends no computer name at online setup.
-	HideComputerName bool
 
 	// Logf, if set, receives background check-in failures. They are never
 	// fatal: the app keeps its license and tries again later.
@@ -76,7 +81,7 @@ const (
 	Expired                   // the license's last day has passed
 	WrongDevice               // the saved license belongs to another computer
 	ClockProblem              // the clock is >48h behind the latest time seen, or before the license was issued
-	Invalid                   // the saved license is no longer accepted by this build
+	Invalid                   // the saved license is not signed by Config.Key (the product key was replaced)
 )
 
 func (s State) String() string {
@@ -90,21 +95,20 @@ func (s State) String() string {
 // Status describes the current license. It is safe to show Message to
 // customers.
 type Status struct {
-	State         State
-	LicenseID     string    // e.g. "B8Y92"; empty when nothing is installed
-	DeviceSource  string    // "os" or "app" (Options.DeviceID)
-	Expires       time.Time // last valid day (UTC midnight); zero if perpetual or none
-	Perpetual     bool
-	DaysLeft      int       // 0 on the last day; negative when expired; 0 when the clock is wrong
-	Entitlements  []string  // granted feature keys, sorted; empty unless Active
-	CanDeactivate bool      // this installation can give the license back online
-	CheckedIn     time.Time // last successful check-in with the activation server; zero if none
-	// Moved reports that the activation server says this license now
-	// belongs to another computer (or was released here). It keeps working
-	// here until Expires and can't be renewed.
+	State        State
+	LicenseID    string    // e.g. "B8Y92"; empty when nothing is installed
+	DeviceSource string    // "os" or "app" (Config.DeviceID)
+	Expires      time.Time // last valid day (UTC midnight); zero if perpetual or none
+	Perpetual    bool
+	DaysLeft     int       // 0 on the last day; negative when expired; 0 when the clock is wrong
+	Entitlements []string  // granted feature keys, sorted; empty unless Active
+	CheckedIn    time.Time // last successful check-in; zero if none
+	// Moved reports that the server says this license now belongs to
+	// another computer. It keeps working here until Expires and isn't
+	// renewed.
 	Moved bool
 	// Canceled reports that the vendor canceled the license. It keeps
-	// working until Expires and can't be renewed.
+	// working until Expires and isn't renewed.
 	Canceled bool
 	Message  string
 }
@@ -114,9 +118,9 @@ type License struct {
 	mu        sync.Mutex
 	product   string
 	productID [16]byte
-	trust     *protocol.Trust
+	key       protocol.ProductKey
 	server    string
-	name      string // computer name sent at online setup, may be empty
+	name      string // computer name sent at activation, may be empty
 	fp        [15]byte
 	source    byte
 	dir       string
@@ -126,11 +130,9 @@ type License struct {
 	lic     *protocol.License // verified saved license, if any
 	licErr  error             // why the saved license was rejected, if it was
 	licText string            // file content that lic/licErr were computed from
-	step    uint16            // applied renewal step, 0 if none
-	renText string
-	device  ed25519.PrivateKey // loaded or created on first use
-	high    int64              // clock high-water (Unix seconds)
-	saved   int64              // high-water last persisted (or attempted)
+	device  ed25519.PrivateKey
+	high    int64 // clock high-water (Unix seconds)
+	saved   int64 // high-water last persisted (or attempted)
 
 	logf    func(string, ...any)
 	checkMu sync.Mutex // one check-in at a time
@@ -141,46 +143,46 @@ type License struct {
 
 const tolerance = 48 * 3600
 
-// Open prepares licensing for a product and re-verifies any saved license.
-// product is the product's slug, shown on its page in Zurvan App Manager
-// (for example "moro-ai"). With a ServerURL, Open starts a background
-// check-in; call Close to stop it.
-func Open(product string, opts Options) (*License, error) {
-	l, err := open(product, opts, time.Now)
+// Open prepares licensing and re-verifies any saved license. It starts a
+// background check-in; call Close to stop it. It fails only for build or
+// environment problems (NotConfigured, DeviceUnavailable, StorageFailed);
+// a computer that isn't activated yet is Status().State == NotActivated.
+func Open(c Config) (*License, error) {
+	l, err := open(c, time.Now)
 	if err != nil {
 		return nil, err
 	}
-	if l.server != "" {
-		go l.checkInLoop(checkTiming{checkInDelay, checkInInterval, checkInRetry})
-	}
+	go l.checkInLoop(checkTiming{checkInDelay, checkInInterval, checkInRetry})
 	return l, nil
 }
 
-func open(product string, opts Options, now func() time.Time) (*License, error) {
+func notConfigured(err error) *Error { return newError(NotConfigured, err) }
+
+func open(c Config, now func() time.Time) (*License, error) {
 	if err := protocol.CryptoAvailable(); err != nil {
-		return nil, &Error{Kind: NotConfigured, Message: messages[NotConfigured], err: err}
+		return nil, notConfigured(err)
 	}
-	pid, err := protocol.ProductID(product)
+	pid, err := protocol.ProductID(c.Product)
 	if err != nil {
-		return nil, &Error{Kind: BadProduct, Message: messages[BadProduct], err: err}
+		return nil, notConfigured(fmt.Errorf("Config.Product: %w", err))
 	}
-	trust, err := buildTrust(product)
+	key, err := protocol.ParseProductKey(c.Key)
 	if err != nil {
-		return nil, &Error{Kind: NotConfigured, Message: messages[NotConfigured], err: err}
+		return nil, notConfigured(fmt.Errorf("Config.Key: %w", err))
 	}
-	l := &License{product: product, productID: pid, trust: trust, now: now, source: protocol.SourceOS,
-		logf: opts.Logf, stop: make(chan struct{})}
-	if l.server, err = serverURL(opts.ServerURL); err != nil {
-		return nil, &Error{Kind: NotConfigured, Message: messages[NotConfigured], err: err}
+	if err := protocol.CheckServerURL(c.ServerURL); err != nil {
+		return nil, notConfigured(fmt.Errorf("Config.ServerURL: %w", err))
 	}
-	l.name = computerName(opts)
+	l := &License{product: c.Product, productID: pid, key: key, server: strings.TrimRight(c.ServerURL, "/"), now: now,
+		source: protocol.SourceOS, logf: c.Logf, stop: make(chan struct{})}
+	l.name = computerName(c.ComputerName)
 	var identity []byte
-	if opts.DeviceID != "" {
-		l.source, identity = protocol.SourceApp, []byte(opts.DeviceID)
+	if c.DeviceID != "" {
+		l.source, identity = protocol.SourceApp, []byte(c.DeviceID)
 	} else {
 		id, err := systemIdentity()
 		if err != nil {
-			e := &Error{Kind: DeviceUnavailable, Message: messages[DeviceUnavailable], err: err}
+			e := newError(DeviceUnavailable, err)
 			if errors.Is(err, errContainer) {
 				e.Message = "This app is running in a container. It needs a configured device ID before it can be activated."
 			}
@@ -191,10 +193,10 @@ func open(product string, opts Options, now func() time.Time) (*License, error) 
 	if l.fp, err = protocol.Fingerprint(l.productID, l.source, identity); err != nil {
 		return nil, &Error{Kind: DeviceUnavailable, Message: "The configured device ID is invalid. Contact the vendor.", err: err}
 	}
-	l.dir = opts.StateDir
+	l.dir = c.StateDir
 	if l.dir == "" {
-		if l.dir, err = defaultStateDir(product); err != nil {
-			return nil, &Error{Kind: StorageFailed, Message: messages[StorageFailed], err: err}
+		if l.dir, err = defaultStateDir(c.Product); err != nil {
+			return nil, newError(StorageFailed, err)
 		}
 	}
 	fi, err := os.Stat(l.dir)
@@ -203,13 +205,13 @@ func open(product string, opts Options, now func() time.Time) (*License, error) 
 		fi, _ = os.Stat(l.dir)
 	}
 	if err != nil || fi == nil || !fi.IsDir() {
-		return nil, &Error{Kind: StorageFailed, Message: messages[StorageFailed], err: fmt.Errorf("state directory %s is unusable: %v", l.dir, err)}
+		return nil, newError(StorageFailed, fmt.Errorf("state directory %s is unusable: %v", l.dir, err))
 	}
 	l.clockAt = l.path(clockFile)
-	if !writable(l.dir) && opts.StateDir != "" {
+	if !writable(l.dir) && c.StateDir != "" {
 		// A per-machine license the user cannot write: keep the clock per
-		// user so rollback detection still persists (spec §11).
-		if d, err := defaultStateDir(product); err == nil && os.MkdirAll(d, 0o700) == nil && writable(d) {
+		// user so rollback detection still persists (spec §7).
+		if d, err := defaultStateDir(c.Product); err == nil && os.MkdirAll(d, 0o700) == nil && writable(d) {
 			l.clockAt = filepath.Join(d, clockFile)
 		}
 	}
@@ -220,29 +222,10 @@ func open(product string, opts Options, now func() time.Time) (*License, error) 
 	return l, nil
 }
 
-// serverURL resolves the activation API address: the environment, then
-// Options. Empty means offline only. An invalid address is an error even
-// when the environment overrides it.
-func serverURL(option string) (string, error) {
-	resolved := ""
-	for _, u := range []string{option, os.Getenv("LICENSEKIT_SERVER_URL")} {
-		if u = strings.TrimSpace(u); u != "" {
-			if err := protocol.CheckServerURL(u); err != nil {
-				return "", err
-			}
-			resolved = strings.TrimRight(u, "/")
-		}
-	}
-	return resolved, nil
-}
-
-// computerName is the name online setup reports: Options.ComputerName, else
-// the host name, cleaned; empty when hidden or unknown.
-func computerName(opts Options) string {
-	if opts.HideComputerName {
-		return ""
-	}
-	if name := protocol.CleanComputerName(opts.ComputerName); name != "" {
+// computerName is the name activation reports: the configured name, else
+// the host name, cleaned; empty when unknown.
+func computerName(configured string) string {
+	if name := protocol.CleanComputerName(configured); name != "" {
 		return name
 	}
 	host, _ := os.Hostname()
@@ -262,34 +245,28 @@ func writable(dir string) bool {
 
 func (l *License) path(name string) string { return filepath.Join(l.dir, name) }
 
-// reload re-reads the saved license and renewal and re-verifies them when
-// their content changed, so a license installed by another process takes
-// effect immediately.
+// reload re-reads the saved license and re-verifies it when its content
+// changed, so a license saved by another process takes effect immediately.
 func (l *License) reload() {
 	text, err := readSmall(l.path(licenseFile))
 	if err != nil {
 		text = ""
 	}
-	if text != l.licText || l.lic == nil && l.licErr == nil && text != "" {
-		l.licText, l.lic, l.licErr, l.renText, l.step = text, nil, nil, "", 0
-		if text == "" {
-			if err != nil && !os.IsNotExist(err) {
-				l.licErr = err
-			}
-		} else if data, err := protocol.Unarmor(text, protocol.LabelLicense); err != nil {
-			l.licErr = err
-		} else if l.lic, l.licErr = protocol.Verify(l.trust, data, l.productID, l.fp); l.licErr == nil {
-			l.raiseClock(l.lic.IssuedDay)
-		}
-	}
-	if l.lic == nil {
+	if text == l.licText && (l.lic != nil || l.licErr != nil || text == "") {
 		return
 	}
-	ren, _ := readSmall(l.path(renewalFile))
-	if ren != l.renText {
-		l.renText, l.step = ren, 0
-		if c, err := protocol.ParseCode(ren); err == nil && c.Renewal != nil && l.lic.CheckRenewal(*c.Renewal) {
-			l.step = c.Renewal.Step
+	l.licText, l.lic, l.licErr = text, nil, nil
+	switch {
+	case text == "":
+		if err != nil && !os.IsNotExist(err) {
+			l.licErr = err
+		}
+	default:
+		data, err := protocol.Unarmor(text, protocol.LabelLicense)
+		if err != nil {
+			l.licErr = err
+		} else if l.lic, l.licErr = protocol.Verify(l.key, data, l.productID, l.fp); l.licErr == nil {
+			l.raiseClock(l.lic.IssuedDay)
 		}
 	}
 }
@@ -325,103 +302,38 @@ func (l *License) clock() (int64, bool) {
 	return now, true
 }
 
-// Apply installs a renewal code or the contents of a .license file. It
-// returns nil once the change is verified and saved, or an *Error. A license
-// key returns NeedsOnline: Enter activates it online.
-func (l *License) Apply(input string) error {
-	switch {
-	case protocol.IsArmored(input, protocol.LabelLicense):
-		data, err := protocol.Unarmor(input, protocol.LabelLicense)
-		if err != nil {
-			return newError(InvalidLicense)
-		}
-		return l.install(data)
-	case protocol.IsArmored(input, protocol.LabelRequest):
-		return newError(WrongKind)
-	}
-	c, err := protocol.ParseCode(input)
-	if err != nil {
-		return fromProtocol(err)
-	}
-	if c.Key != nil {
-		return newError(NeedsOnline)
-	}
-	return l.renew(*c.Renewal)
-}
-
-// install verifies and saves a license.
-func (l *License) install(data []byte) error { return l.installLicense(data, false) }
-
-// installLicense verifies and saves a license. A check-in's license replaces
-// the saved one only when it ends no earlier.
+// installLicense verifies and saves a license from the server. A check-in's
+// license replaces the saved one only when it ends no earlier.
 func (l *License) installLicense(data []byte, checkIn bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	lic, err := protocol.Verify(l.trust, data, l.productID, l.fp)
+	lic, err := protocol.Verify(l.key, data, l.productID, l.fp)
 	if err != nil {
-		return fromProtocol(err)
+		return newError(InvalidLicense, err)
 	}
 	l.raiseClock(lic.IssuedDay)
 	now, ok := l.clock()
 	if !ok {
-		return newError(ClockWrong)
+		return newError(ClockWrong, nil)
 	}
 	l.reload()
-	step := uint16(0) // a saved renewal still counts if it belongs to the new license's chain
-	if c, err := protocol.ParseCode(l.renText); err == nil && c.Renewal != nil && lic.CheckRenewal(*c.Renewal) {
-		step = c.Renewal.Step
+	if checkIn && l.lic != nil && l.lic.ID == lic.ID && endsBefore(lic.ExpiryDay, l.lic.ExpiryDay) {
+		return nil // never shorten a license
 	}
-	if checkIn && l.lic != nil && endsBefore(lic.Expiry(step), l.lic.Expiry(l.step)) {
-		return newError(AlreadyApplied)
-	}
-	if today, _ := protocol.Today(now); !protocol.Valid(lic.Expiry(step), today) {
-		return newError(AlreadyExpired)
+	if today, _ := protocol.Today(now); !protocol.Valid(lic.ExpiryDay, today) {
+		return newError(LicenseExpired, nil)
 	}
 	text := string(protocol.Armor(protocol.LabelLicense, []string{"License " + protocol.IDString(lic.ID) + " for " + l.product}, data))
 	if err := writeAtomic(l.path(licenseFile), []byte(text)); err != nil {
-		return &Error{Kind: StorageFailed, Message: messages[StorageFailed], err: err}
+		return newError(StorageFailed, err)
 	}
-	if step == 0 && l.renText != "" {
-		os.Remove(l.path(renewalFile))
-	}
-	l.licText, l.lic, l.licErr, l.step = text, lic, nil, step
-	if step == 0 {
-		l.renText = ""
-	}
+	l.licText, l.lic, l.licErr = text, lic, nil
 	return nil
 }
 
-// endsBefore reports whether effective expiry a is earlier than b (0 is
-// perpetual, the latest of all).
+// endsBefore reports whether expiry a is earlier than b (0 is perpetual,
+// the latest of all).
 func endsBefore(a, b uint16) bool { return a != 0 && (b == 0 || a < b) }
-
-// renew applies a renewal code to the installed license.
-func (l *License) renew(r protocol.Renewal) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.reload()
-	switch {
-	case l.lic == nil:
-		return newError(NeedsActivation)
-	case l.lic.ExpiryDay == 0 || l.lic.Expiry(r.Step) <= l.lic.Expiry(l.step) && l.lic.CheckRenewal(r):
-		return newError(AlreadyApplied)
-	case !l.lic.CheckRenewal(r):
-		return newError(WrongRenewal)
-	}
-	now, ok := l.clock()
-	if !ok {
-		return newError(ClockWrong)
-	}
-	if today, _ := protocol.Today(now); !protocol.Valid(l.lic.Expiry(r.Step), today) {
-		return newError(AlreadyExpired)
-	}
-	text := r.String() + "\n"
-	if err := writeAtomic(l.path(renewalFile), []byte(text)); err != nil {
-		return &Error{Kind: StorageFailed, Message: messages[StorageFailed], err: err}
-	}
-	l.renText, l.step = text, r.Step
-	return nil
-}
 
 // Status reports the current state. It never fails; storage problems only
 // affect Message.
@@ -439,9 +351,9 @@ func (l *License) status() Status {
 	}
 	now, clockOK := l.clock()
 	if l.lic == nil {
-		var pe *protocol.Error
+		pe, _ := errors.AsType[*protocol.Error](l.licErr)
 		switch {
-		case errors.As(l.licErr, &pe) && pe.Kind == protocol.WrongDevice:
+		case pe != nil && pe.Kind == protocol.WrongDevice:
 			s.State = WrongDevice
 		case l.licErr != nil && l.licText != "":
 			s.State = Invalid
@@ -452,27 +364,22 @@ func (l *License) status() Status {
 		return s
 	}
 	v := l.lic
-	expiry := v.Expiry(l.step)
 	s.LicenseID = protocol.IDString(v.ID)
-	s.Perpetual = expiry == 0
-	s.CanDeactivate = l.ownsLicense()
+	s.Perpetual = v.ExpiryDay == 0
 	if c := l.checked; c.license == v.ID {
 		s.CheckedIn, s.Moved, s.Canceled = c.at, c.result == resultMoved, c.result == resultCanceled
-		if s.Moved {
-			s.CanDeactivate = false
-		}
 	}
 	today, _ := protocol.Today(now)
 	if !s.Perpetual {
-		s.Expires = protocol.Date(int64(expiry))
+		s.Expires = protocol.Date(int64(v.ExpiryDay))
 		if clockOK {
-			s.DaysLeft = int(int64(expiry) - today)
+			s.DaysLeft = int(int64(v.ExpiryDay) - today)
 		}
 	}
 	switch {
 	case !clockOK:
 		s.State = ClockProblem
-	case !protocol.Valid(expiry, today):
+	case !protocol.Valid(v.ExpiryDay, today):
 		s.State = Expired
 	default:
 		s.State = Active
@@ -492,37 +399,12 @@ func (l *License) Has(entitlement string) bool {
 	return slices.Contains(l.lic.Entitlements, entitlement)
 }
 
-// RequestFile returns a suggested file name and the contents of a license
-// request for a customer without internet access. It carries the license
-// key's hash, never the key. The SDK does not save it.
-func (l *License) RequestFile(licenseKey string) (name string, content []byte, err error) {
-	key, err := protocol.ParseLicenseKey(licenseKey)
-	if err != nil {
-		return "", nil, fromProtocol(err)
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	data, err := l.request(key, [32]byte{})
-	if err != nil {
-		return "", nil, err
-	}
-	how := "Send this file to your vendor."
-	if l.server != "" {
-		how = "On any device with internet, open " + l.server + "/activate and enter your license key and this file."
-	}
-	content = protocol.Armor(protocol.LabelRequest, []string{
-		"License request for " + l.product,
-		how,
-		"It contains no personal data and no license key.",
-	}, data)
-	return safeName(l.product) + " license request.txt", content, nil
-}
-
-// request returns a signed request for this computer. Callers hold l.mu.
+// request returns a signed activation request for this computer. Callers
+// hold l.mu.
 func (l *License) request(key protocol.LicenseKey, nonce [32]byte) ([]byte, error) {
 	dev, err := l.deviceKey(true)
 	if err != nil {
-		return nil, &Error{Kind: StorageFailed, Message: messages[StorageFailed], err: err}
+		return nil, newError(StorageFailed, err)
 	}
 	q := &protocol.Request{ProductID: l.productID, Fingerprint: l.fp, Source: l.source, DeviceKey: dev.Public().(ed25519.PublicKey),
 		KeyHash: key.Hash(), Nonce: nonce, Created: l.now().Unix()}
@@ -530,8 +412,7 @@ func (l *License) request(key protocol.LicenseKey, nonce [32]byte) ([]byte, erro
 }
 
 // deviceKey loads this installation's key, creating it when create is set.
-// A file that holds no valid Ed25519 seed (such as the hybrid seed of
-// LicenseKit v0.6 and earlier) is replaced when create is set.
+// A file that holds no valid Ed25519 seed is replaced when create is set.
 func (l *License) deviceKey(create bool) (ed25519.PrivateKey, error) {
 	if l.device != nil {
 		return l.device, nil
@@ -557,52 +438,17 @@ func (l *License) deviceKey(create bool) (ed25519.PrivateKey, error) {
 	return priv, nil
 }
 
-// ownsLicense reports whether this installation's key is the license's
-// device key, so it can sign a check-in or deactivation. Callers hold l.mu.
-func (l *License) ownsLicense() bool {
-	dev, err := l.deviceKey(false)
-	return err == nil && l.lic != nil && l.lic.DeviceKey.Equal(dev.Public())
-}
-
-// seatMessage returns a signed check-in or release for the installed
-// license. Callers hold l.mu.
-func (l *License) seatMessage(format byte, nonce [32]byte) (*protocol.SeatMessage, []byte, error) {
+// checkInMessage returns a signed check-in for the saved license, or nil
+// when there is nothing this installation can check in. Callers hold l.mu.
+func (l *License) checkInMessage(nonce [32]byte) ([]byte, error) {
 	l.reload()
-	if !l.ownsLicense() {
-		return nil, nil, newError(NotDeactivatable)
+	if l.lic == nil {
+		return nil, nil
 	}
-	m := &protocol.SeatMessage{Format: format, ProductID: l.productID, Fingerprint: l.fp, LicenseID: l.lic.ID,
-		DeviceKey: l.lic.DeviceKey, Nonce: nonce}
-	data, err := m.Sign(l.device)
-	return m, data, err
-}
-
-// released checks the Manager's receipt and removes the local license.
-func (l *License) released(m *protocol.SeatMessage, receipt []byte) error {
-	if err := m.CheckReceipt(l.trust, receipt); err != nil {
-		return NewError(ServerUnavailable, err)
+	dev, err := l.deviceKey(false)
+	if err != nil || !l.lic.DeviceKey.Equal(dev.Public()) {
+		return nil, newError(StorageFailed, errors.New("this installation's device key is missing or doesn't match the license; activate again with the license key"))
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, f := range []string{licenseFile, renewalFile, checkInFile} {
-		if err := os.Remove(l.path(f)); err != nil && !os.IsNotExist(err) {
-			return &Error{Kind: StorageFailed, Message: messages[StorageFailed], err: err}
-		}
-	}
-	l.licText, l.lic, l.licErr, l.renText, l.step, l.checked = "", nil, nil, "", 0, checkResult{}
-	return nil
-}
-
-// safeName keeps letters, digits, spaces, '-', '_' and '.' (not leading).
-func safeName(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || r == '-' || r == '_' || r == '.' && b.Len() > 0 {
-			b.WriteRune(r)
-		}
-	}
-	if out := strings.TrimSpace(b.String()); out != "" {
-		return out
-	}
-	return "app"
+	m := &protocol.CheckIn{ProductID: l.productID, Fingerprint: l.fp, LicenseID: l.lic.ID, DeviceKey: l.lic.DeviceKey, Nonce: nonce}
+	return m.Sign(dev)
 }

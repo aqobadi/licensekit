@@ -1,8 +1,10 @@
 // Package licensekittest is a throwaway Zurvan App Manager for an
-// application's tests. It makes licensekit.Open trust a fresh test key for
-// one product, issues license keys, license files and renewal codes, and
-// serves the activation API (setup, moves, check-in, deactivation), so tests
-// never need real keys or a network.
+// application's tests: a product key, license keys and an activation server
+// (activation, moves, check-in), so tests need no real keys and no network.
+//
+//	iss := licensekittest.New(t, "moro-ai")
+//	lic := iss.Open(t, licensekit.Config{})   // a new installation
+//	err := lic.Activate(t.Context(), iss.NewKey(licensekittest.Terms{}))
 //
 // It works only inside `go test`.
 package licensekittest
@@ -13,6 +15,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -21,14 +24,7 @@ import (
 	"time"
 
 	"github.com/aqobadi/licensekit"
-	"github.com/aqobadi/licensekit/internal/bridge"
 	"github.com/aqobadi/licensekit/protocol"
-)
-
-var (
-	registryMu sync.Mutex
-	registry   = map[string]*protocol.Trust{}
-	hookOnce   sync.Once
 )
 
 // Terms describe a license the Issuer sells.
@@ -39,24 +35,26 @@ type Terms struct {
 
 // Issuer issues licenses for one product, like a Zurvan App Manager.
 type Issuer struct {
-	Product string
-	Now     func() time.Time // defaults to time.Now
+	Product   string
+	Key       string           // the product key, as on a product page
+	ServerURL string           // the activation server, running until the test ends
+	Now       func() time.Time // defaults to time.Now
 
 	productID [16]byte
 	signing   *protocol.PrivateKey
-	trust     *protocol.Trust
 
-	mu     sync.Mutex
-	keys   map[[32]byte]*sold
-	nonces map[[32]byte]bool
-	nextID uint32
+	mu       sync.Mutex
+	keys     map[[32]byte]*sold
+	nonces   map[[32]byte]bool
+	nextID   uint32
+	installs int
 }
 
 type sold struct {
 	id       uint32
 	terms    Terms
 	seat     *seat
-	ended    []*seat // computers the license moved away from or was released on
+	ended    []*seat // computers the license moved away from
 	moved    bool    // licensekittest allows one move per license
 	canceled bool
 }
@@ -65,13 +63,10 @@ type seat struct {
 	fingerprint [15]byte
 	source      byte
 	device      ed25519.PublicKey
-	seed        [32]byte
-	base, n     uint16
 }
 
-// New returns an Issuer for a product slug (such as "moro-ai") and makes
-// licensekit.Open trust it for that product until the test ends. Tests
-// that use the same product must not run in parallel.
+// New returns an Issuer for a product slug (such as "moro-ai") with a fresh
+// product key, and starts its activation server until the test ends.
 func New(t testing.TB, product string) *Issuer {
 	t.Helper()
 	if !testing.Testing() {
@@ -85,59 +80,47 @@ func New(t testing.TB, product string) *Issuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := &Issuer{Product: product, Now: time.Now, productID: pid, signing: signing,
-		keys: map[[32]byte]*sold{}, nonces: map[[32]byte]bool{}, nextID: 0x10000}
-	i.trust = &protocol.Trust{Keys: map[uint8]protocol.PublicKey{1: signing.Public()}}
-	register(t, product, i.trust)
+	i := &Issuer{Product: product, Key: protocol.KeyOf(signing.Public()).String(), Now: time.Now, productID: pid,
+		signing: signing, keys: map[[32]byte]*sold{}, nonces: map[[32]byte]bool{}, nextID: 0x10000}
+	srv := httptest.NewServer(i.handler())
+	t.Cleanup(srv.Close)
+	i.ServerURL = srv.URL
 	return i
 }
 
-// UsePublisherKeys makes licensekit.Open trust a development Manager's
-// publisher keys (the value in its publisher.go) for a product until the
-// test ends.
-func UsePublisherKeys(t testing.TB, product, value string) {
+// Config returns the configuration of a new installation: this product, its
+// key and server, a temporary state directory and a device ID of its own.
+func (i *Issuer) Config(t testing.TB) licensekit.Config {
 	t.Helper()
-	if !testing.Testing() {
-		panic("licensekittest is only for tests")
-	}
-	trust, err := protocol.ParseTrust(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	register(t, product, trust)
+	i.mu.Lock()
+	i.installs++
+	n := i.installs
+	i.mu.Unlock()
+	return licensekit.Config{Product: i.Product, Key: i.Key, ServerURL: i.ServerURL, StateDir: t.TempDir(),
+		DeviceID: fmt.Sprintf("licensekittest-device-%d", n)}
 }
 
-func register(t testing.TB, product string, trust *protocol.Trust) {
-	hookOnce.Do(func() {
-		bridge.TestTrust = func(p string) *protocol.Trust {
-			registryMu.Lock()
-			defer registryMu.Unlock()
-			return registry[p]
-		}
-	})
-	registryMu.Lock()
-	registry[product] = trust
-	registryMu.Unlock()
-	t.Cleanup(func() {
-		registryMu.Lock()
-		if registry[product] == trust {
-			delete(registry, product)
-		}
-		registryMu.Unlock()
-	})
-}
-
-// Open opens the product with a temporary state directory and a fixed
-// device ID unless opts sets them, and closes it when the test ends.
-func (i *Issuer) Open(t testing.TB, opts licensekit.Options) *licensekit.License {
+// Open opens an installation and closes it when the test ends. Fields of c
+// that are empty come from Config.
+func (i *Issuer) Open(t testing.TB, c licensekit.Config) *licensekit.License {
 	t.Helper()
-	if opts.StateDir == "" {
-		opts.StateDir = t.TempDir()
+	d := i.Config(t)
+	if c.Product == "" {
+		c.Product = d.Product
 	}
-	if opts.DeviceID == "" {
-		opts.DeviceID = "licensekittest-device"
+	if c.Key == "" {
+		c.Key = d.Key
 	}
-	l, err := licensekit.Open(i.Product, opts)
+	if c.ServerURL == "" {
+		c.ServerURL = d.ServerURL
+	}
+	if c.StateDir == "" {
+		c.StateDir = d.StateDir
+	}
+	if c.DeviceID == "" {
+		c.DeviceID = d.DeviceID
+	}
+	l, err := licensekit.Open(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +129,7 @@ func (i *Issuer) Open(t testing.TB, opts licensekit.Options) *licensekit.License
 }
 
 // Renew changes when the license of key expires, as staff renewing it
-// would. Computers pick it up at their next check-in, or with RenewalCode.
+// would. Computers pick it up at their next check-in.
 func (i *Issuer) Renew(licenseKey string, expires time.Time) error {
 	s, err := i.sold(licenseKey)
 	if err == nil {
@@ -194,64 +177,6 @@ func (i *Issuer) NewKey(terms Terms) string {
 	return k.String()
 }
 
-// Activate sells a license and installs it on lic through a request file,
-// the way a customer without internet would.
-func (i *Issuer) Activate(t testing.TB, lic *licensekit.License, terms Terms) (licenseKey string) {
-	t.Helper()
-	key := i.NewKey(terms)
-	_, req, err := lic.RequestFile(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file, err := i.LicenseFile(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lic.Apply(string(file)); err != nil {
-		t.Fatal(err)
-	}
-	return key
-}
-
-// LicenseFile answers a request file with a .license file.
-func (i *Issuer) LicenseFile(requestFile []byte) ([]byte, error) {
-	data, err := protocol.Unarmor(string(requestFile), protocol.LabelRequest)
-	if err != nil {
-		return nil, err
-	}
-	q, err := protocol.ParseRequest(data)
-	if err != nil {
-		return nil, err
-	}
-	lic, code := i.setup(q, false)
-	if code != "" {
-		return nil, errors.New(code)
-	}
-	return protocol.Armor(protocol.LabelLicense, []string{"Test license"}, lic), nil
-}
-
-// RenewalCode returns the renewal code that moves the license of key to
-// expire on the given day. The key must be set up on a computer.
-func (i *Issuer) RenewalCode(licenseKey string, expires time.Time) (string, error) {
-	k, err := protocol.ParseLicenseKey(licenseKey)
-	if err != nil {
-		return "", err
-	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	s := i.keys[k.Hash()]
-	if s == nil || s.seat == nil {
-		return "", errors.New("licensekittest: the key is not set up on a computer")
-	}
-	day := protocol.DayOf(expires)
-	if day <= int64(s.seat.base) || day > int64(s.seat.base)+int64(s.seat.n) {
-		return "", errors.New("licensekittest: expiry outside the renewal chain")
-	}
-	step := uint16(day - int64(s.seat.base))
-	ctx := protocol.ChainContext{ProductID: i.productID, Fingerprint: s.seat.fingerprint, LicenseID: s.id}
-	return protocol.Renewal{Step: step, Value: ctx.Value(s.seat.seed, s.seat.n, step)}.String(), nil
-}
-
 // setup assigns the key's seat to the requesting computer and signs its
 // license. It returns an API error code on failure.
 func (i *Issuer) setup(q *protocol.Request, move bool) ([]byte, string) {
@@ -264,7 +189,9 @@ func (i *Issuer) setup(q *protocol.Request, move bool) ([]byte, string) {
 	if s.canceled {
 		return nil, protocol.ErrCanceled
 	}
-	today := uint16(protocol.DayOf(i.Now()))
+	if !s.terms.Expires.IsZero() && protocol.DayOf(s.terms.Expires) < protocol.DayOf(i.Now()) {
+		return nil, protocol.ErrExpired
+	}
 	if s.seat != nil && s.seat.fingerprint != q.Fingerprint {
 		switch {
 		case !move:
@@ -277,8 +204,7 @@ func (i *Issuer) setup(q *protocol.Request, move bool) ([]byte, string) {
 		s.seat = nil
 	}
 	if s.seat == nil {
-		s.seat = &seat{fingerprint: q.Fingerprint, base: today, n: protocol.ChainLength(today)}
-		rand.Read(s.seat.seed[:])
+		s.seat = &seat{fingerprint: q.Fingerprint}
 	}
 	s.seat.source, s.seat.device = q.Source, q.DeviceKey
 	return i.sign(s)
@@ -291,11 +217,10 @@ func (i *Issuer) sign(s *sold) ([]byte, string) {
 	l := &protocol.License{ProductID: i.productID, Fingerprint: s.seat.fingerprint, Source: s.seat.source, DeviceKey: s.seat.device,
 		ID: s.id, IssuedDay: uint16(protocol.DayOf(i.Now())), Entitlements: features}
 	if !s.terms.Expires.IsZero() {
-		l.ExpiryDay = uint16(max(protocol.DayOf(s.terms.Expires), int64(s.seat.base)))
-		l.ChainBase, l.ChainLength = s.seat.base, s.seat.n
-		l.Lock = l.Chain().Lock(s.seat.seed, s.seat.n)
+		l.ExpiryDay = uint16(protocol.DayOf(s.terms.Expires))
+		l.IssuedDay = min(l.IssuedDay, l.ExpiryDay) // an expired license stays expired
 	}
-	data, err := l.Sign(1, i.signing)
+	data, err := l.Sign(i.signing)
 	if err != nil {
 		return nil, protocol.ErrUnavailable
 	}
@@ -303,7 +228,7 @@ func (i *Issuer) sign(s *sold) ([]byte, string) {
 }
 
 // checkIn answers a check-in with the seat's current license.
-func (i *Issuer) checkIn(m *protocol.SeatMessage) ([]byte, string) {
+func (i *Issuer) checkIn(m *protocol.CheckIn) ([]byte, string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	for _, s := range i.keys {
@@ -325,10 +250,8 @@ func (i *Issuer) checkIn(m *protocol.SeatMessage) ([]byte, string) {
 	return nil, protocol.ErrNotSetUp
 }
 
-// Server serves the activation API until the test ends and returns its
-// address for licensekit.Options.ServerURL.
-func (i *Issuer) Server(t testing.TB) string {
-	t.Helper()
+// handler serves the activation API.
+func (i *Issuer) handler() http.Handler {
 	mux := http.NewServeMux()
 	reply := func(w http.ResponseWriter, status int, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -394,43 +317,7 @@ func (i *Issuer) Server(t testing.TB) string {
 		}
 		reply(w, http.StatusOK, protocol.CheckInResponse{License: lic})
 	})
-	mux.HandleFunc("POST "+protocol.PathRelease, func(w http.ResponseWriter, r *http.Request) {
-		var in protocol.ReleaseRequest
-		if json.NewDecoder(r.Body).Decode(&in) != nil {
-			fail(w, protocol.ErrBadRequest)
-			return
-		}
-		q, err := protocol.ParseRelease(in.Release)
-		if err != nil || !useNonce(q.Nonce) {
-			fail(w, protocol.ErrChallenge)
-			return
-		}
-		i.mu.Lock()
-		var found *sold
-		for _, s := range i.keys {
-			if s.id == q.LicenseID && s.seat != nil && s.seat.fingerprint == q.Fingerprint && s.seat.device.Equal(q.DeviceKey) {
-				found = s
-			}
-		}
-		if found != nil {
-			found.ended = append(found.ended, found.seat)
-			found.seat = nil
-		}
-		i.mu.Unlock()
-		if found == nil {
-			fail(w, protocol.ErrNotSetUp)
-			return
-		}
-		receipt, err := q.Receipt(1, i.signing)
-		if err != nil {
-			fail(w, protocol.ErrUnavailable)
-			return
-		}
-		reply(w, http.StatusOK, protocol.ReleaseResponse{Receipt: receipt})
-	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv.URL
+	return mux
 }
 
 // SeatHolder reports the fingerprint hash of the computer a key is set up

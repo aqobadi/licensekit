@@ -90,31 +90,19 @@ func TestHybridKeys(t *testing.T) {
 	}
 }
 
-// Formats of protocols v2 and v3 are refused (design Q §4).
+// Formats of protocols v2, v3 and v4 are refused.
 func TestOldFormatsRejected(t *testing.T) {
 	pid, fp := vecIDs(t)
-	for _, format := range []byte{0x31, 0x32, 0x41, 0x42, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56} {
-		data := append([]byte{format}, make([]byte, 400)...)
-		if _, err := Verify(vecTrustT(t), data, pid, fp); kindOf(err) != UnsupportedFormat {
+	for _, format := range []byte{0x31, 0x32, 0x33, 0x41, 0x42, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A} {
+		data := append([]byte{format}, make([]byte, 6000)...)
+		if _, err := Verify(vecPK(), data, pid, fp); kindOf(err) != UnsupportedFormat {
 			t.Errorf("license %#x: %v", format, err)
 		}
 		if _, err := ParseRequest(data); kindOf(err) != UnsupportedFormat {
 			t.Errorf("request %#x: %v", format, err)
 		}
-		if _, err := ParseRelease(data); kindOf(err) != UnsupportedFormat {
-			t.Errorf("release %#x: %v", format, err)
-		}
 		if _, err := ParseCheckIn(data); kindOf(err) != UnsupportedFormat {
 			t.Errorf("check-in %#x: %v", format, err)
-		}
-		if err := (&SeatMessage{Format: FormatRelease}).CheckReceipt(vecTrustT(t), data); kindOf(err) != UnsupportedFormat {
-			t.Errorf("receipt %#x: %v", format, err)
-		}
-	}
-	for _, old := range []string{"h1:6f35550ae5964d0ac1466a957f524e7de3d7fc86bfa3a8c1e132d6c7b5ced893,product=example-app",
-		"r1:951a9e4c7e3defb28c5ee9033f60866b8ab55e7a7656917b626db610551e2ff5"} {
-		if _, err := ParseTrust(old); err == nil {
-			t.Fatalf("old build setting accepted: %s", old)
 		}
 	}
 }
@@ -127,30 +115,30 @@ func TestLargestLicenseFitsLimits(t *testing.T) {
 	for i := range MaxEntitlements {
 		l.Entitlements = append(l.Entitlements, string(rune('a'+i))+strings.Repeat("x", 31))
 	}
-	b, err := l.Sign(255, vecKey1)
+	b, err := l.Sign(vecKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	armored := Armor(LabelLicense, []string{"Example App license for a customer with a long name"}, b)
-	if len(armored) > 8<<10 {
+	if len(armored) > 12<<10 {
 		t.Fatalf("largest license is %d bytes armored", len(armored))
 	}
 	data, err := Unarmor(string(armored), LabelLicense)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Verify(&Trust{Keys: map[uint8]PublicKey{255: vecKey1.Public()}}, data, pid, fp); err != nil {
+	if _, err := Verify(vecPK(), data, pid, fp); err != nil {
 		t.Fatal(err)
 	}
 	// A setup request with Base64 and JSON overhead fits the API body limit,
-	// and a license response fits what clients read.
+	// and a license response fits what clients read (64 KiB).
 	q := &Request{ProductID: pid, Fingerprint: fp, Source: SourceOS, DeviceKey: vecDevicePub()}
 	qb, _ := q.Sign(vecDevice)
 	if json := 4*(len(qb)+2)/3 + 300; json > MaxAPIBody {
 		t.Fatalf("setup request needs about %d bytes, limit %d", json, MaxAPIBody)
 	}
-	if json := 4*(len(b)+2)/3 + 100; json > MaxAPIBody {
-		t.Fatalf("license response needs about %d bytes, limit %d", json, MaxAPIBody)
+	if json := 4*(len(b)+2)/3 + 100; json > 64<<10 {
+		t.Fatalf("license response needs about %d bytes", json)
 	}
 }
 

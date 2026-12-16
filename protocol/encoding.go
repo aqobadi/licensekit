@@ -1,8 +1,8 @@
-// Package protocol implements the Zurvan licensing protocol v2
-// (PROTOCOL.md in the module root): typed codes (license keys and renewal codes)
-// in Crockford Base32 with a CRC-16 typo check, signing-key certificates,
-// device-bound licenses, renewal chains, and the signed requests apps send
-// to the Manager. It performs no I/O and reads no clock.
+// Package protocol implements the Zurvan licensing protocol v5
+// (PROTOCOL.md in the module root): license keys in Crockford Base32 with a
+// CRC-16 typo check, product keys, device-bound licenses signed with
+// quantum-safe hybrid signatures, and the signed requests and check-ins
+// apps send the Manager. It performs no I/O and reads no clock.
 package protocol
 
 import (
@@ -13,18 +13,15 @@ import (
 // Alphabet is Crockford Base32; a character's value is its index.
 const Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-// Typed codes are 15 bytes, shown as 24 characters in six groups of four.
+// License keys are 15 bytes, shown as 24 characters in six groups of four.
 const (
 	CodeChars     = 24
 	CodeBytes     = 15
 	MaxInputBytes = 64 << 10
 )
 
-// Format bytes of typed codes (spec §5).
-const (
-	FormatLicenseKey byte = 0x21
-	FormatRenewal    byte = 0x22
-)
+// FormatLicenseKey is the format byte of a license key (spec §5).
+const FormatLicenseKey byte = 0x21
 
 var value [256]int8
 
@@ -150,7 +147,7 @@ func Normalize(input string) (string, error) {
 }
 
 // decodeCode applies spec §4 to a typed code and returns its 15 bytes after
-// the length, CRC and format checks.
+// the length and CRC checks.
 func decodeCode(input string) ([]byte, error) {
 	s, err := Normalize(input)
 	if err != nil {
@@ -165,9 +162,6 @@ func decodeCode(input string) ([]byte, error) {
 	b, ok := decodeChars(s, CodeBytes)
 	if !ok || !crcOK(b) {
 		return nil, &Error{Kind: Typo, Group: locateTypo(s)}
-	}
-	if b[0] != FormatLicenseKey && b[0] != FormatRenewal {
-		return nil, &Error{Kind: UnsupportedFormat}
 	}
 	return b, nil
 }

@@ -11,45 +11,35 @@ import (
 type Kind int
 
 const (
+	// A mistyped license key (Activate, MoveHere).
 	Empty Kind = iota + 1
 	BadCharacter
 	Incomplete
 	TooLong
 	Typo
-	UnsupportedFormat // a code or file from a newer version
-	WrongKind         // a request file was pasted
-	InvalidLicense    // not a valid license for this app
-	OtherComputer     // a license for another computer
-	WrongRenewal      // a renewal code for another computer or license
-	NeedsActivation   // a renewal code before any license is installed
-	AlreadyApplied    // the renewal code changes nothing
-	AlreadyExpired
-	ClockWrong
-	StorageFailed
-	NeedsOnline // a license key was entered where only offline input is possible
+	UnsupportedFormat // a code from another version, such as an old renewal code
 
-	// Online activation, moves and deactivation.
-	Offline          // the activation server could not be reached
-	KeyNotValid      // the license key is unknown or for another app
-	KeyInUse         // the key is set up on another computer; MoveHere can move it
-	MovesExhausted   // the license moved too recently or too often
-	LicenseExpired   // renew before setting up
-	LicenseCanceled  // the vendor canceled the license
-	NotDeactivatable // this computer holds no license it can give back
-	RateLimited
-	ServerUnavailable
+	// Activation, moves and check-in.
+	Offline           // the activation server could not be reached
+	KeyNotValid       // the license key is unknown or for another product
+	KeyInUse          // the key is set up on another computer; MoveHere moves it
+	MovesExhausted    // the license moved too recently; the vendor can allow more
+	LicenseExpired    // the vendor must renew it first
+	LicenseCanceled   // the vendor canceled the license
+	RateLimited       // too many attempts; wait and try again
+	ServerUnavailable // the server failed or answered something unexpected
+	InvalidLicense    // the server's license doesn't match Config.Key
+	ClockWrong        // the computer's clock is wrong
+	StorageFailed     // the state directory can't be written
 
 	// Open only: developer or environment errors.
-	NotConfigured     // the build has no licensing configuration
-	BadProduct        // the product slug is invalid
-	DeviceUnavailable // no usable OS identity; set Options.DeviceID
+	NotConfigured     // Config.Product, Key or ServerURL is missing or invalid
+	DeviceUnavailable // no usable OS identity; set Config.DeviceID
 )
 
-var kindNames = [...]string{"", "Empty", "BadCharacter", "Incomplete", "TooLong", "Typo", "UnsupportedFormat", "WrongKind",
-	"InvalidLicense", "OtherComputer", "WrongRenewal", "NeedsActivation", "AlreadyApplied", "AlreadyExpired", "ClockWrong",
-	"StorageFailed", "NeedsOnline", "Offline", "KeyNotValid", "KeyInUse", "MovesExhausted", "LicenseExpired",
-	"LicenseCanceled", "NotDeactivatable", "RateLimited", "ServerUnavailable", "NotConfigured", "BadProduct",
-	"DeviceUnavailable"}
+var kindNames = [...]string{"", "Empty", "BadCharacter", "Incomplete", "TooLong", "Typo", "UnsupportedFormat",
+	"Offline", "KeyNotValid", "KeyInUse", "MovesExhausted", "LicenseExpired", "LicenseCanceled", "RateLimited",
+	"ServerUnavailable", "InvalidLicense", "ClockWrong", "StorageFailed", "NotConfigured", "DeviceUnavailable"}
 
 func (k Kind) String() string {
 	if k > 0 && int(k) < len(kindNames) {
@@ -58,9 +48,9 @@ func (k Kind) String() string {
 	return "Unknown"
 }
 
-// Error is returned by Open, Enter, Apply, RequestFile and the online calls.
-// Message is safe to show to customers; Group is the 1-based group of a bad
-// character or typo (0 if unknown).
+// Error is returned by Open and the online calls. Message is safe to show
+// to customers; Group is the 1-based group of a bad character or typo in a
+// license key (0 if unknown).
 type Error struct {
 	Kind    Kind
 	Group   int
@@ -77,33 +67,29 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.err }
 
-// NewError returns an *Error with the default message for k. Applications
-// rarely need it.
-func NewError(k Kind, cause error) *Error { return &Error{Kind: k, Message: messages[k], err: cause} }
+// newError returns an *Error with the default message for k.
+func newError(k Kind, cause error) *Error { return &Error{Kind: k, Message: messages[k], err: cause} }
 
-func newError(k Kind) *Error { return NewError(k, nil) }
-
-// fromProtocol maps a protocol error from parsing a typed code or a license.
-func fromProtocol(err error) *Error {
-	var pe *protocol.Error
-	if !errors.As(err, &pe) {
-		return NewError(InvalidLicense, err)
+// keyError maps a protocol error from parsing a license key.
+func keyError(err error) *Error {
+	pe, ok := errors.AsType[*protocol.Error](err)
+	if !ok {
+		return newError(KeyNotValid, err)
 	}
 	k := map[protocol.Kind]Kind{
 		protocol.Empty: Empty, protocol.BadCharacter: BadCharacter, protocol.Incomplete: Incomplete,
 		protocol.TooLong: TooLong, protocol.Typo: Typo, protocol.UnsupportedFormat: UnsupportedFormat,
-		protocol.WrongDevice: OtherComputer,
 	}[pe.Kind]
 	if k == 0 {
-		k = InvalidLicense
+		k = KeyNotValid
 	}
-	e := NewError(k, err)
+	e := newError(k, err)
 	e.Group = pe.Group
 	switch {
 	case k == Incomplete:
-		e.Message = fmt.Sprintf("The code looks incomplete (%d of %d groups).", pe.Have, pe.Want)
+		e.Message = fmt.Sprintf("The license key looks incomplete (%d of %d groups).", pe.Have, pe.Want)
 	case k == BadCharacter && pe.Group > 0:
-		e.Message = fmt.Sprintf("Group %d contains a character that isn't used in codes.", pe.Group)
+		e.Message = fmt.Sprintf("Group %d contains a character that isn't used in license keys.", pe.Group)
 	case k == Typo && pe.Group > 0:
 		e.Message = fmt.Sprintf("There's a typo in group %d. Please check it.", pe.Group)
 	}

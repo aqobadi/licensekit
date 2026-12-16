@@ -2,10 +2,8 @@
 // page and enforces the license. Real apps put the page behind their
 // administrator sign-in.
 //
-// The publisher keys come with LicenseKit. To try it against a development
-// Manager (make dev), point the build at that Manager's keys:
-//
-//	go run -ldflags "-X github.com/aqobadi/licensekit.publisher=$(cat publisher-value.txt)" . -addr 127.0.0.1:47821
+// To try it, create a product in a Zurvan App Manager and replace the block
+// in main with the one from the product's page.
 package main
 
 import (
@@ -17,15 +15,19 @@ import (
 	"github.com/aqobadi/licensekit"
 )
 
-// serverURL is the Manager's activation address. Real apps write their own
-// here; LICENSEKIT_SERVER_URL overrides it.
-const serverURL = "http://127.0.0.1:47820"
-
 func main() {
 	addr := flag.String("addr", "127.0.0.1:47821", "listen address (keep it on loopback)")
 	flag.Parse()
-	lic, err := licensekit.Open("example-app", licensekit.Options{ServerURL: serverURL, Logf: log.Printf,
-		StateDir: os.Getenv("EXAMPLE_STATE_DIR"), DeviceID: os.Getenv("EXAMPLE_DEVICE_ID")})
+	// The block from the product's page in Zurvan App Manager. (This key is
+	// the public test key from PROTOCOL.md; no real Manager has it.)
+	lic, err := licensekit.Open(licensekit.Config{
+		Product:   "example-app",
+		Key:       "zk1-WG0YZTHQC1SG034JBJAH7KVTY115JFK0NVEWVWGHK0J0S3TPG7J0",
+		ServerURL: "http://127.0.0.1:47820",
+		StateDir:  os.Getenv("EXAMPLE_STATE_DIR"),
+		DeviceID:  os.Getenv("EXAMPLE_DEVICE_ID"),
+		Logf:      log.Printf,
+	})
 	if err != nil {
 		log.Fatal(err)
 	}

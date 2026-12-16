@@ -16,8 +16,8 @@
       {{if .S.LicenseID}}<span class="lk-muted">License {{.S.LicenseID}}</span>{{end}}
     </div>
     <p>{{.S.Message}}</p>
-    {{if .S.Moved}}<p class="lk-warn">This license moved to another computer. It works here until it expires and can't be renewed.</p>
-    {{else if .S.Canceled}}<p class="lk-warn">This license was canceled. It works here until it expires and can't be renewed.</p>{{end}}
+    {{if .S.Moved}}<p class="lk-warn">This license moved to another computer. It works here until it ends and isn't renewed.</p>
+    {{else if .S.Canceled}}<p class="lk-warn">This license was canceled. It works here until it ends and isn't renewed.</p>{{end}}
     {{if .Warn}}<p class="lk-warn">{{if eq .S.DaysLeft 0}}Last day.{{else}}{{.S.DaysLeft}} days left.{{end}}</p>{{end}}
   </section>
 
@@ -27,43 +27,28 @@
   {{if .MoveKey}}
   <form method="post" class="lk-card">
     <strong>Move the license here?</strong>
-    <p class="lk-muted">Once a year. The other computer keeps it until it expires, without renewals.</p>
+    <p class="lk-muted">Once a year. The other computer keeps it until it ends, without renewals.</p>
     <input type="hidden" name="code" value="{{.MoveKey}}">
     <button name="action" value="move">Move to this computer</button>
   </form>
   {{end}}
 
-  <form method="post" class="lk-card">
-    <label for="lk-code">{{if eq .S.State.String "NotActivated"}}License key{{else}}Renewal code or license key{{end}}</label>
-    <input id="lk-code" name="code" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" required>
-    <button name="action" value="enter">{{if eq .S.State.String "NotActivated"}}Activate{{else}}Apply{{end}}</button>
-  </form>
-
-  <form method="post" enctype="multipart/form-data" class="lk-card">
-    <label for="lk-file">License file</label>
-    <input id="lk-file" type="file" name="file" accept=".license,.txt" required>
-    <button name="action" value="file">Open license file</button>
-  </form>
-
+  {{if .MoveKey}}
+  {{else if eq .S.State.String "Active"}}
   <details class="lk-card">
-    <summary>No internet?</summary>
-    <form method="post">
-      {{if .Activation}}<p class="lk-muted">Save a request file. On any device with internet, open <a href="{{.Activation}}" rel="noopener">{{.Activation}}</a>, enter your license key and the request file, then open the license file you get here.</p>
-      {{else}}<p class="lk-muted">Save a request file, send it to us, then open the license file we return.</p>{{end}}
-      <label for="lk-key">License key</label>
-      <input id="lk-key" name="code" autocomplete="off" spellcheck="false" required>
-      <button name="action" value="request">Save request file</button>
-    </form>
+    <summary>Use another license key</summary>
+    {{template "keyform"}}
   </details>
-
-  {{if .S.CanDeactivate}}
-  <form method="post" class="lk-card">
-    <strong>Move to another computer</strong>
-    <button name="action" value="deactivate" class="lk-secondary">Deactivate this computer</button>
-  </form>
+  {{else}}
+  <div class="lk-card">{{template "keyform"}}</div>
   {{end}}
 
   <p class="lk-muted">{{.Support}}</p>
 </main>
 </body>
 </html>
+{{define "keyform"}}<form method="post">
+      <label for="lk-code">License key</label>
+      <input id="lk-code" name="code" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" required>
+      <button name="action" value="activate">Activate</button>
+    </form>{{end}}

@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Independent verifier for the Zurvan licensing protocol v4.
+"""Independent verifier for the Zurvan licensing protocol v5.
 
 Written only from PROTOCOL.md, with no Go code. Uses the Python
 standard library, the RFC 8032 section 6 reference Ed25519 code, and
 ML-DSA-65 verification written from FIPS 204 (verification only).
 
-  python3 -I spec/verify.py vectors   reproduce and check the spec section 13 vectors
+  python3 -I spec/verify.py vectors   reproduce and check the spec section 11 vectors
                                       (the full bytes are in spec/vectors.txt)
   python3 -I spec/verify.py check     read JSON lines from stdin and verify each:
-      {"trust": str, "product": slug, "fingerprint": hex, "license": hex,
-       "renewal": code, "expiry": n, "entitlements": [str]}
+      {"key": product key string, "product": slug, "fingerprint": hex,
+       "license": hex, "expiry": n, "entitlements": [str]}
 """
-import base64
 import binascii
 import hashlib
 import json
@@ -353,7 +352,7 @@ def fingerprint(pid, source, identity):
     return sha256(b"ZURVAN/DEVICE/1\0" + pid + bytes([source]) + identity)[:15]
 
 
-# ---- Spec section 5: typed codes ----
+# ---- Spec section 5: license keys ----
 def license_key(secret):
     return group(encode(with_crc(b"\x21" + secret)))
 
@@ -362,43 +361,28 @@ def key_hash(secret):
     return sha256(b"ZURVAN/LICENSE-KEY/1\0" + secret)
 
 
-def renewal_code(step, value):
-    return group(encode(with_crc(b"\x22" + step.to_bytes(2, "big") + value)))
-
-
-def parse_code(text):
+def parse_license_key(text):
     chars = normalize(text)
     if len(chars) != 24:
         raise ValueError("length")
     data = decode(chars, 15)
-    if data[0] == 0x21:
-        return ("key", data[1:13])
-    if data[0] == 0x22:
-        step = int.from_bytes(data[1:3], "big")
-        if step == 0:
-            raise ValueError("Malformed")
-        return ("renewal", step, data[3:13])
-    raise ValueError("UnsupportedFormat")
+    if data[0] != 0x21:
+        raise ValueError("UnsupportedFormat")
+    return data[1:13]
 
 
-# ---- Spec section 2: trust ----
-def parse_trust(text):
-    keys = {}
-    for item in [i.strip() for i in text.split(",") if i.strip()]:
-        num, sep, key = item.partition(":")
-        if not sep or not re.fullmatch(r"k[1-9][0-9]{0,2}", num) or not re.fullmatch(r"[0-9a-f]+", key):
-            raise ValueError("trust item " + item[:24])
-        n = int(num[1:])
-        if n > 255 or n in keys or len(key) != 2 * HYBRID_PK:
-            raise ValueError("trust item " + item[:24])
-        keys[n] = bytes.fromhex(key)
-    if not 1 <= len(keys) <= 16:
-        raise ValueError("trust: 1 to 16 keys")
-    return keys
+# ---- Spec section 2: product keys ----
+def product_key(public):
+    return "zk1-" + encode(sha256(b"ZURVAN/PRODUCT-KEY/5\0" + public))
 
 
-def key_fingerprint(public):
-    return sha256(b"ZURVAN/PUBLISHER-KEY/4\0" + public)[:8].hex()
+def parse_product_key(text):
+    if not text.startswith("zk1-") or len(text) != 56 or any(c not in ALPHABET for c in text[4:]):
+        raise ValueError("product key")
+    bits = "".join(f"{ALPHABET.index(c):05b}" for c in text[4:])
+    if bits[256:] != "0000":
+        raise ValueError("product key")
+    return bytes(int(bits[i:i + 8], 2) for i in range(0, 256, 8))
 
 
 # ---- Spec section 6: licenses ----
@@ -417,49 +401,36 @@ class Reader:
         return int.from_bytes(self.take(n), "big")
 
 
-def chain_step(pid, fp, lid, i, x):
-    return sha256(b"ZURVAN/RENEW/1\0" + pid + fp + lid.to_bytes(3, "big") + i.to_bytes(2, "big") + x)[:10]
-
-
-def chain_value(seed, pid, fp, lid, n, k):
-    x = sha256(b"ZURVAN/RENEW-SEED/1\0" + seed)[:10]
-    for i in range(n, k, -1):
-        x = chain_step(pid, fp, lid, i, x)
-    return x
-
-
 def license_body(f):
-    b = b"\x33" + bytes([f["key"]]) + f["product"] + f["fingerprint"] + bytes([f["source"]]) + f["device_key"]
-    b += f["id"].to_bytes(3, "big")
-    for k in ("issued", "expiry", "chain_base", "chain_length"):
-        b += f[k].to_bytes(2, "big")
-    b += f["lock"] + bytes([len(f["entitlements"])])
+    b = b"\x34" + f["product"] + f["fingerprint"] + bytes([f["source"]]) + f["device_key"]
+    b += f["id"].to_bytes(3, "big") + f["issued"].to_bytes(2, "big") + f["expiry"].to_bytes(2, "big")
+    b += bytes([len(f["entitlements"])])
     for e in sorted(f["entitlements"]):
         b += bytes([len(e)]) + e.encode()
-    return b
+    return b + f["signed_by"]
 
 
-def verify_license(keys, data, pid, fp):
+def verify_license(key, data, pid, fp):
+    """Spec section 6.2. key is the 32-byte product key the app names."""
     r = Reader(data)
-    if r.u(1) != 0x33:
+    if r.u(1) != 0x34:
         raise ValueError("UnsupportedFormat")
-    f = {"key": r.u(1), "product": r.take(16), "fingerprint": r.take(15), "source": r.u(1), "device_key": r.take(32),
-         "id": r.u(3), "issued": r.u(2), "expiry": r.u(2), "chain_base": r.u(2), "chain_length": r.u(2),
-         "lock": r.take(10)}
+    f = {"product": r.take(16), "fingerprint": r.take(15), "source": r.u(1), "device_key": r.take(32),
+         "id": r.u(3), "issued": r.u(2), "expiry": r.u(2)}
     f["entitlements"] = [r.take(r.u(1)).decode() for _ in range(r.u(1))]
+    f["signed_by"] = r.take(HYBRID_PK)
     body = data[:r.i]
     sig = r.take(HYBRID_SIG)
-    if r.i != len(data) or f["key"] == 0 or f["id"] == 0 or f["source"] not in (1, 2):
+    if r.i != len(data) or f["id"] == 0 or f["source"] not in (1, 2):
         raise ValueError("Malformed")
     if f["entitlements"] != sorted(set(f["entitlements"])) or len(f["entitlements"]) > 16 \
             or not all(re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", e) for e in f["entitlements"]):
         raise ValueError("Malformed")
-    if (f["expiry"] == 0) != (f["chain_length"] == 0) or f["chain_base"] + f["chain_length"] > 65535 \
-            or (f["expiry"] != 0 and f["expiry"] < f["chain_base"]):
+    if f["expiry"] != 0 and f["expiry"] < f["issued"]:
         raise ValueError("Malformed")
-    if f["key"] not in keys:
+    if sha256(b"ZURVAN/PRODUCT-KEY/5\0" + f["signed_by"]) != key:
         raise ValueError("Untrusted")
-    if not hybrid_verify(keys[f["key"]], b"ZURVAN/LICENSE/4\0" + body, sig):
+    if not hybrid_verify(f["signed_by"], b"ZURVAN/LICENSE/5\0" + body, sig):
         raise ValueError("BadSignature")
     if f["product"] != pid:
         raise ValueError("WrongProduct")
@@ -468,29 +439,13 @@ def verify_license(keys, data, pid, fp):
     return f
 
 
-def renewed_expiry(f, step, value):
-    """Spec section 7.2: hash the value down step times; it must reach the lock."""
-    if not 1 <= step <= f["chain_length"]:
-        raise ValueError("WrongRenewal")
-    x = value
-    for i in range(step, 0, -1):
-        x = chain_step(f["product"], f["fingerprint"], f["id"], i, x)
-    if x != f["lock"]:
-        raise ValueError("WrongRenewal")
-    return max(f["expiry"], f["chain_base"] + step)
-
-
 # ---- Spec section 8: messages ----
 def request_body(pid, fp, source, device_public, khash, nonce, created):
-    return b"\x57" + pid + fp + bytes([source]) + device_public + khash + nonce + created.to_bytes(8, "big")
+    return b"\x5b" + pid + fp + bytes([source]) + device_public + khash + nonce + created.to_bytes(8, "big")
 
 
-def seat_body(fmt, pid, fp, lid, device_public, nonce):
-    return bytes([fmt]) + pid + fp + lid.to_bytes(3, "big") + device_public + nonce
-
-
-def receipt_message(pid, fp, lid, nonce):
-    return b"ZURVAN/RELEASED/4\0" + pid + fp + lid.to_bytes(3, "big") + nonce
+def checkin_body(pid, fp, lid, device_public, nonce):
+    return b"\x5c" + pid + fp + lid.to_bytes(3, "big") + device_public + nonce
 
 
 def check_device_signed(seed, public, domain, data, body):
@@ -508,19 +463,16 @@ def check_hybrid(public, msg, signature):
         assert not hybrid_verify(public, msg, bytes(bad)), "altered signature accepted"
 
 
-# ---- Spec section 13: vectors (copied from the spec) ----
+# ---- Spec section 11: vectors (copied from the spec) ----
 V = {
     "product": "b0c28bfd19208068fca6a422351a8327",
     "fingerprint": "908ec2f8d6b1c098cd88f3b3b9b4ae",
     "key": "47E6-R5Q1-6VC8-KBJT-3YHP-XCK0",
     "key_hash": "0fae3a48032b7f19f2e275ab31a25197fc123af7c4363efed66e5ed8b8f41f4c",
-    "key1_fingerprint": "d799e0d6af30cc96",
-    "lock": "a65587dd3e3cadc7b1a4",
-    "license_sha256": "124c23f6ff4eab38ded3f3cf7eef33ac5c15a26b931f7b495bf8ea6ca35f387a",
-    "renewal": "481D-H145-4JQW-E5FZ-Z5RC-YSQJ",
-    "request_sha256": "a985778ea0e97296039e1c13aa3089ba7c50ecf252a3e2e3c91f581bc404ba2d",
-    "checkin_sha256": "212a5dda650f4be7046fce1568dda726583215fd6b5c70ef8be554830ab704a4",
-    "receipt_sha256": "c2a88fee74fbf5204a7ae9258bbe0d8173839695dd76f25ebae4273a37a9de3f",
+    "product_key": "zk1-WG0YZTHQC1SG034JBJAH7KVTY115JFK0NVEWVWGHK0J0S3TPG7J0",
+    "license_sha256": "159504d5a45a4330cd1974529d49a4436837f900b00e8dc9b859a3fe8c9a164f",
+    "request_sha256": "40b7aaeff996b25e61dae1ae36c83b6dc15db46e37d630d6e449a7673da7f3ed",
+    "checkin_sha256": "79bf74f293fa8a8778ae0679dcbc53e3f7ce405584829b709b09dcd47650dcc4",
 }
 
 
@@ -538,7 +490,7 @@ def load_vector_file():
 
 def check_vectors():
     seed = lambda s: sha256(s.encode())
-    key1 = hashlib.sha512(b"zurvan test publisher key 1").digest()
+    key1 = hashlib.sha512(b"zurvan test product key 1").digest()
     device = seed("zurvan test device")
     vf = load_vector_file()
     key1_pub = vf["key1_public"]
@@ -550,51 +502,37 @@ def check_vectors():
     assert pid.hex() == V["product"], pid.hex()
     assert fp.hex() == V["fingerprint"], fp.hex()
     assert license_key(secret) == V["key"]
+    assert parse_license_key(V["key"].lower().replace("-", " ")) == secret
     assert key_hash(secret).hex() == V["key_hash"]
-    assert key_fingerprint(key1_pub) == V["key1_fingerprint"]
-    keys = parse_trust("k1:" + key1_pub.hex())
+    assert product_key(key1_pub) == V["product_key"], product_key(key1_pub)
+    key = parse_product_key(V["product_key"])
     # License.
-    lid, base, n = 0x5A3C91, 2520, 18262
-    chain_seed = seed("zurvan test chain seed")
-    lock = chain_value(chain_seed, pid, fp, lid, n, 0)
-    assert lock.hex() == V["lock"]
-    f = {"key": 1, "product": pid, "fingerprint": fp, "source": 1, "device_key": device_pub, "id": lid,
-         "issued": 2520, "expiry": 2883, "chain_base": base, "chain_length": n, "lock": lock,
-         "entitlements": ["sync", "export"]}
+    lid = 0x5A3C91
+    f = {"product": pid, "fingerprint": fp, "source": 1, "device_key": device_pub, "id": lid,
+         "issued": 2520, "expiry": 2883, "entitlements": ["sync", "export"], "signed_by": key1_pub}
     lic = vf["license"]
-    assert sha256(lic).hex() == V["license_sha256"]
+    assert sha256(lic).hex() == V["license_sha256"] and len(lic) == 5442
     body = license_body(f)
     assert lic[:len(body)] == body and len(lic) == len(body) + HYBRID_SIG
-    assert lic[len(body):len(body) + 64] == sign(key1[:32], b"ZURVAN/LICENSE/4\0" + body), "Ed25519 half"
-    check_hybrid(key1_pub, b"ZURVAN/LICENSE/4\0" + body, lic[len(body):])
-    step = 2883 + 365 - base
-    assert renewal_code(step, chain_value(chain_seed, pid, fp, lid, n, step)) == V["renewal"]
-    # Request, check-in, release and receipt.
+    assert lic[len(body):len(body) + 64] == sign(key1[:32], b"ZURVAN/LICENSE/5\0" + body), "Ed25519 half"
+    check_hybrid(key1_pub, b"ZURVAN/LICENSE/5\0" + body, lic[len(body):])
+    # Request and check-in.
+    nonce = seed("zurvan test nonce")
     req = vf["request"]
     assert sha256(req).hex() == V["request_sha256"] and len(req) == 201
-    check_device_signed(device, device_pub, b"ZURVAN/REQUEST/4\0", req,
-                        request_body(pid, fp, 1, device_pub, key_hash(secret), bytes(32), 1795000000))
-    nonce = seed("zurvan test nonce")
-    assert sha256(vf["checkin"]).hex() == V["checkin_sha256"]
-    check_device_signed(device, device_pub, b"ZURVAN/CHECKIN/4\0", vf["checkin"],
-                        seat_body(0x5A, pid, fp, lid, device_pub, nonce))
-    check_device_signed(device, device_pub, b"ZURVAN/RELEASE/4\0", vf["release"],
-                        seat_body(0x58, pid, fp, lid, device_pub, nonce))
-    receipt = vf["receipt"]
-    assert sha256(receipt).hex() == V["receipt_sha256"] and receipt[:2] == b"\x59\x01" and len(receipt) == 2 + HYBRID_SIG
-    msg = receipt_message(pid, fp, lid, nonce)
-    assert receipt[2:66] == sign(key1[:32], msg), "receipt Ed25519 half"
-    check_hybrid(key1_pub, msg, receipt[2:])
+    check_device_signed(device, device_pub, b"ZURVAN/REQUEST/5\0", req,
+                        request_body(pid, fp, 1, device_pub, key_hash(secret), nonce, 1795000000))
+    assert sha256(vf["checkin"]).hex() == V["checkin_sha256"] and len(vf["checkin"]) == 163
+    check_device_signed(device, device_pub, b"ZURVAN/CHECKIN/5\0", vf["checkin"],
+                        checkin_body(pid, fp, lid, device_pub, nonce))
     # The device side, from the documented bytes alone.
-    got = verify_license(keys, lic, pid, fp)
+    got = verify_license(key, lic, pid, fp)
     assert got["entitlements"] == ["export", "sync"] and got["expiry"] == 2883
-    kind, step, value = parse_code(V["renewal"].lower().replace("-", " "))
-    assert kind == "renewal" and renewed_expiry(got, step, value) == 2883 + 365
-    for bad, why in ((lambda: verify_license({2: key1_pub}, lic, pid, fp), "Untrusted"),
-                     (lambda: verify_license({1: key1_pub[:-1] + bytes([key1_pub[-1] ^ 1])}, lic, pid, fp), "BadSignature"),
-                     (lambda: verify_license(keys, lic, product_id("other-app"), fp), "WrongProduct"),
-                     (lambda: verify_license(keys, lic, pid, bytes(15)), "WrongDevice"),
-                     (lambda: renewed_expiry(got, step + 1, value), "WrongRenewal")):
+    other = bytes(31) + b"\x01"
+    for bad, why in ((lambda: verify_license(other, lic, pid, fp), "Untrusted"),
+                     (lambda: verify_license(key, lic[:-1] + bytes([lic[-1] ^ 1]), pid, fp), "BadSignature"),
+                     (lambda: verify_license(key, lic, product_id("other-app"), fp), "WrongProduct"),
+                     (lambda: verify_license(key, lic, pid, bytes(15)), "WrongDevice")):
         try:
             bad()
             raise AssertionError("accepted: " + why)
@@ -607,11 +545,10 @@ def check_stream():
     n = 0
     for line in sys.stdin:
         c = json.loads(line)
-        keys = parse_trust(c["trust"])
+        key = parse_product_key(c["key"])
         fp = bytes.fromhex(c["fingerprint"])
-        f = verify_license(keys, bytes.fromhex(c["license"]), product_id(c["product"]), fp)
-        kind, step, value = parse_code(c["renewal"])
-        assert kind == "renewal" and renewed_expiry(f, step, value) == c["expiry"], line
+        f = verify_license(key, bytes.fromhex(c["license"]), product_id(c["product"]), fp)
+        assert f["expiry"] == c["expiry"], line
         assert f["entitlements"] == c["entitlements"], line
         n += 1
     print(f"{n} licenses ok")
