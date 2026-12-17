@@ -304,9 +304,12 @@ func (l *License) clock() (int64, bool) {
 
 // installLicense verifies and saves a license from the server and records
 // the answer as a check-in, under one lock, so the background check-in never
-// sees a fresh license without its check-in. A check-in's license replaces
-// the saved one only when it ends no earlier.
-func (l *License) installLicense(data []byte, checkIn bool) error {
+// sees a fresh license without its check-in. checkInFor is 0 for an
+// activation; for a check-in it is the license checked in for, and the
+// answer is dropped unless that is still the installed license and the
+// answer is for it. A check-in's license replaces the saved one only when it
+// ends no earlier.
+func (l *License) installLicense(data []byte, checkInFor uint32) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	lic, err := protocol.Verify(l.key, data, l.productID, l.fp)
@@ -319,9 +322,14 @@ func (l *License) installLicense(data []byte, checkIn bool) error {
 		return newError(ClockWrong, nil)
 	}
 	l.reload()
-	if checkIn && l.lic != nil && l.lic.ID == lic.ID && endsBefore(lic.ExpiryDay, l.lic.ExpiryDay) {
-		l.noteCheckIn(resultOK) // never shorten a license
-		return nil
+	if checkInFor != 0 {
+		if l.lic == nil || l.lic.ID != checkInFor || lic.ID != checkInFor {
+			return nil // another license was activated meanwhile
+		}
+		if endsBefore(lic.ExpiryDay, l.lic.ExpiryDay) {
+			l.noteCheckIn(resultOK) // never shorten a license
+			return nil
+		}
 	}
 	if today, _ := protocol.Today(now); !protocol.Valid(lic.ExpiryDay, today) {
 		return newError(LicenseExpired, nil)
@@ -442,17 +450,19 @@ func (l *License) deviceKey(create bool) (ed25519.PrivateKey, error) {
 	return priv, nil
 }
 
-// checkInMessage returns a signed check-in for the saved license, or nil
-// when there is nothing this installation can check in. Callers hold l.mu.
-func (l *License) checkInMessage(nonce [32]byte) ([]byte, error) {
+// checkInMessage returns a signed check-in for the saved license and that
+// license's ID, or nil when there is nothing this installation can check in.
+// Callers hold l.mu.
+func (l *License) checkInMessage(nonce [32]byte) ([]byte, uint32, error) {
 	l.reload()
 	if l.lic == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	dev, err := l.deviceKey(false)
 	if err != nil || !l.lic.DeviceKey.Equal(dev.Public()) {
-		return nil, newError(StorageFailed, errors.New("this installation's device key is missing or doesn't match the license; activate again with the license key"))
+		return nil, 0, newError(StorageFailed, errors.New("this installation's device key is missing or doesn't match the license; activate again with the license key"))
 	}
 	m := &protocol.CheckIn{ProductID: l.productID, Fingerprint: l.fp, LicenseID: l.lic.ID, DeviceKey: l.lic.DeviceKey, Nonce: nonce}
-	return m.Sign(dev)
+	data, err := m.Sign(dev)
+	return data, l.lic.ID, err
 }

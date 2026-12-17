@@ -2,17 +2,23 @@ package licensekit_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aqobadi/licensekit"
 	"github.com/aqobadi/licensekit/licensekittest"
+	"github.com/aqobadi/licensekit/protocol"
 )
 
 const product = "example-app"
@@ -462,5 +468,116 @@ func TestBackgroundCheckIn(t *testing.T) {
 	os.Remove(filepath.Join(c.StateDir, licensekit.CheckInFile))
 	if l := iss.Open(t, c); !waitDays(l, func(d int) bool { return d > 400 }) {
 		t.Fatalf("no background check-in: %+v", l.Status())
+	}
+}
+
+// gate forwards the activation API to backend, holding each check-in until
+// release is closed. With moved set, the held check-in answers "moved".
+type gate struct {
+	backend  string
+	held     chan struct{} // closed when a check-in is waiting
+	release  chan struct{}
+	moved    bool
+	heldOnce sync.Once
+}
+
+func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == protocol.PathCheckIn {
+		g.heldOnce.Do(func() { close(g.held) })
+		<-g.release
+		if g.moved {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(protocol.APIError{Code: protocol.ErrMoved})
+			return
+		}
+	}
+	resp, err := http.Post(g.backend+r.URL.Path, "application/json", r.Body)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.WriteHeader(resp.StatusCode)
+	io.Copy(w, resp.Body)
+}
+
+// A check-in answer for the license that was installed when it left never
+// replaces, or marks as moved, a license activated while it was on its way.
+func TestCheckInDuringActivation(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		h := newHarness(t)
+		g := &gate{backend: h.iss.ServerURL, held: make(chan struct{}), release: make(chan struct{}), moved: moved}
+		srv := httptest.NewServer(g)
+		defer srv.Close()
+		c := h.iss.Config(t)
+		c.ServerURL = srv.URL
+		l, err := licensekit.OpenAt(c, h.clk.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := h.iss.NewKey(licensekittest.Terms{Expires: day("2027-11-24")})
+		if err := l.Activate(h.ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- l.CheckIn(h.ctx) }() // a check-in for license A, held at the server
+		<-g.held
+		b := h.iss.NewKey(licensekittest.Terms{Expires: day("2028-11-24"), Features: []string{"export"}})
+		if err := l.Activate(h.ctx, b); err != nil {
+			t.Fatal(err)
+		}
+		want := l.Status().LicenseID
+		close(g.release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if s := l.Status(); s.LicenseID != want || !l.Has("export") || s.Moved {
+			t.Fatalf("moved=%v: the answer for A changed B: %+v", moved, s)
+		}
+	}
+}
+
+// The SDK talks only to its ServerURL: it never follows a redirect, which
+// could resend the license key elsewhere.
+func TestNoRedirects(t *testing.T) {
+	h := newHarness(t)
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { elsewhere.Add(1) }))
+	defer other.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusPermanentRedirect)
+	}))
+	defer redirect.Close()
+	c := h.iss.Config(t)
+	c.ServerURL = redirect.URL
+	l, err := licensekit.OpenAt(c, h.clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Activate(h.ctx, h.iss.NewKey(licensekittest.Terms{})); kind(err) != licensekit.ServerUnavailable {
+		t.Fatalf("redirected activation: %v", err)
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Fatalf("%d requests followed the redirect", n)
+	}
+}
+
+// Two OS users on one computer, each with their own state, share the
+// computer's seat; both keep getting renewals.
+func TestTwoUsersOnOneComputer(t *testing.T) {
+	h := newHarness(t)
+	user1, user2 := h.open(t.TempDir(), "shared-pc-0001"), h.open(t.TempDir(), "shared-pc-0001")
+	key := h.activate(user1, licensekittest.Terms{Expires: day("2027-11-24")})
+	if err := user2.Activate(h.ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	h.iss.Renew(key, day("2028-11-24"))
+	for name, l := range map[string]*licensekit.License{"user 1": user1, "user 2": user2} {
+		if err := l.CheckIn(h.ctx); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if s := l.Status(); s.Moved || !s.Expires.Equal(day("2028-11-24")) {
+			t.Fatalf("%s: %+v", name, s)
+		}
 	}
 }

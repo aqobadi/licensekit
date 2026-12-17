@@ -29,7 +29,11 @@ var (
 	checkInRetry    = time.Hour
 )
 
-var client = &http.Client{Timeout: 30 * time.Second}
+// client never follows redirects: every request goes to the ServerURL and
+// nowhere else, so a redirect can't send a license key to another host.
+var client = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}}
 
 // userAgent names the LicenseKit release the app was built with, e.g.
 // "licensekit/v0.7.0", from Go's build information.
@@ -81,7 +85,7 @@ func (l *License) setup(ctx context.Context, licenseKey string, move bool) error
 	if err := l.post(ctx, protocol.PathSetup, in, &out); err != nil {
 		return err
 	}
-	return l.installLicense(out.License, false)
+	return l.installLicense(out.License, 0)
 }
 
 // CheckIn asks the activation server for this computer's current license
@@ -105,29 +109,32 @@ func (l *License) CheckIn(ctx context.Context) error {
 		return err
 	}
 	l.mu.Lock()
-	data, err := l.checkInMessage(nonce)
+	data, id, err := l.checkInMessage(nonce)
 	l.mu.Unlock()
 	if err != nil || data == nil {
 		return err
 	}
+	// The answer is about license id. If another license was activated
+	// while it was on its way, it is dropped (installLicense and
+	// recordCheckIn check id).
 	var out protocol.CheckInResponse
 	err = l.post(ctx, protocol.PathCheckIn, protocol.CheckInRequest{CheckIn: data, Counter: counter}, &out)
 	if ae, ok := errors.AsType[*apiError](err); ok {
 		switch ae.code {
 		case protocol.ErrMoved, protocol.ErrNotSetUp:
-			l.recordCheckIn(resultMoved)
+			l.recordCheckIn(resultMoved, id)
 			return nil
 		case protocol.ErrCanceled:
-			l.recordCheckIn(resultCanceled)
+			l.recordCheckIn(resultCanceled, id)
 			return nil
 		}
 	}
 	if err != nil {
 		return err
 	}
-	err = l.installLicense(out.License, true)
+	err = l.installLicense(out.License, id)
 	if e, ok := errors.AsType[*Error](err); ok && e.Kind == LicenseExpired {
-		l.recordCheckIn(resultOK) // the server answered: the license has ended
+		l.recordCheckIn(resultOK, id) // the server answered: the license has ended
 		return nil
 	}
 	return err
@@ -215,12 +222,15 @@ func readCheckIn(path string) checkResult {
 	return checkResult{at: time.Unix(at, 0), license: uint32(id), result: f[2]}
 }
 
-// recordCheckIn saves the outcome of a check-in for the installed license.
-func (l *License) recordCheckIn(result string) {
+// recordCheckIn saves the outcome of a check-in for license id, if that is
+// still the installed license.
+func (l *License) recordCheckIn(result string, id uint32) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.reload()
-	l.noteCheckIn(result)
+	if l.lic != nil && l.lic.ID == id {
+		l.noteCheckIn(result)
+	}
 }
 
 // noteCheckIn saves the outcome of a check-in for the loaded license.

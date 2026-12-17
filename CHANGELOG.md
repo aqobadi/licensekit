@@ -5,6 +5,12 @@ LicenseKit follows semantic versioning; install a release with
 
 ## Unreleased
 
+## v0.7.1 — 2026-12-16
+
+- **From the code review:** a check-in answer for the license that was installed when it left no longer
+  overwrites, or marks as moved, a license activated while it was on its way; the SDK never follows a
+  redirect, so a license key can't be resent to another host; and two OS users on one computer both keep
+  getting renewals (with Zurvan App Manager v0.7.1).
 - Activation saves the license and its check-in in one step, so the background check-in never runs a
   second time right after an activation (it showed as a flaky `TestBackgroundCheckIn` in CI).
 

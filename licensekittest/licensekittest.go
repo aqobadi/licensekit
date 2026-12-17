@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -62,7 +63,11 @@ type sold struct {
 type seat struct {
 	fingerprint [15]byte
 	source      byte
-	device      ed25519.PublicKey
+	devices     []ed25519.PublicKey // every installation on this computer (OS users, reinstalls)
+}
+
+func (st *seat) has(device ed25519.PublicKey) bool {
+	return slices.ContainsFunc(st.devices, func(d ed25519.PublicKey) bool { return d.Equal(device) })
 }
 
 // New returns an Issuer for a product slug (such as "moro-ai") with a fresh
@@ -206,15 +211,18 @@ func (i *Issuer) setup(q *protocol.Request, move bool) ([]byte, string) {
 	if s.seat == nil {
 		s.seat = &seat{fingerprint: q.Fingerprint}
 	}
-	s.seat.source, s.seat.device = q.Source, q.DeviceKey
-	return i.sign(s)
+	s.seat.source = q.Source
+	if !s.seat.has(q.DeviceKey) {
+		s.seat.devices = append(s.seat.devices, q.DeviceKey)
+	}
+	return i.sign(s, q.DeviceKey)
 }
 
 // sign signs the license of a sold key for its current seat. Callers hold i.mu.
-func (i *Issuer) sign(s *sold) ([]byte, string) {
+func (i *Issuer) sign(s *sold, device ed25519.PublicKey) ([]byte, string) {
 	features := append([]string(nil), s.terms.Features...)
 	sort.Strings(features)
-	l := &protocol.License{ProductID: i.productID, Fingerprint: s.seat.fingerprint, Source: s.seat.source, DeviceKey: s.seat.device,
+	l := &protocol.License{ProductID: i.productID, Fingerprint: s.seat.fingerprint, Source: s.seat.source, DeviceKey: device,
 		ID: s.id, IssuedDay: uint16(protocol.DayOf(i.Now())), Entitlements: features}
 	if !s.terms.Expires.IsZero() {
 		l.ExpiryDay = uint16(protocol.DayOf(s.terms.Expires))
@@ -235,14 +243,14 @@ func (i *Issuer) checkIn(m *protocol.CheckIn) ([]byte, string) {
 		if s.id != m.LicenseID || m.ProductID != i.productID {
 			continue
 		}
-		if s.seat != nil && s.seat.fingerprint == m.Fingerprint && s.seat.device.Equal(m.DeviceKey) {
+		if s.seat != nil && s.seat.fingerprint == m.Fingerprint && s.seat.has(m.DeviceKey) {
 			if s.canceled {
 				return nil, protocol.ErrCanceled
 			}
-			return i.sign(s)
+			return i.sign(s, m.DeviceKey)
 		}
 		for _, e := range s.ended {
-			if e.fingerprint == m.Fingerprint && e.device.Equal(m.DeviceKey) {
+			if e.fingerprint == m.Fingerprint && e.has(m.DeviceKey) {
 				return nil, protocol.ErrMoved
 			}
 		}
